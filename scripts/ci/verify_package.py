@@ -64,7 +64,7 @@ exit(found ? 0 : 1)
         env["https_proxy"] = env["HTTPS_PROXY"] = "http://127.0.0.1:1"
     app = subprocess.Popen([str(exe)], cwd=folder, env=env)
     try:
-        for _ in range(45):
+        for _ in range(220):
             time.sleep(1)
             if app.poll() is not None:
                 raise RuntimeError(f"App exited with {app.returncode}")
@@ -117,34 +117,29 @@ def main():
             subprocess.run(["codesign", "--verify", "--strict", "--deep", app], check=True)
             contents = app / "Contents"
             exe = contents / "MacOS/BloodTube"
-            helper = contents / "Resources/bdlp"
-            lib = contents / "Frameworks/libmpv.2.dylib"
-            for image in [exe, *lib.parent.iterdir()]:
+            lib = Path.home() / "Library/Application Support/BloodTube/iina-1.5.2/libmpv.2.dylib"
+            env["DYLD_LIBRARY_PATH"] = str(lib.parent)
+            for image in [exe, exe.with_name("BloodTubeClient")]:
                 for line in subprocess.check_output(["otool", "-L", image], text=True).splitlines()[1:]:
                     ref = line.strip().split(" (compatibility")[0]
-                    if ref.startswith(("/usr/lib/", "/System/Library/")):
+                    if ref.startswith(("/usr/lib/", "/System/Library/")) or ref == "@rpath/libmpv.2.dylib":
                         continue
-                    if not ref.startswith("@loader_path/") or not (image.parent / ref[13:]).is_file():
-                        raise RuntimeError(f"External dependency {ref}")
+                    raise RuntimeError(f"Unexpected dependency {ref}")
         elif sys.platform == "win32":
             shutil.unpack_archive(archive, folder)
-            exe, helper = root / "BloodTube.exe", root / "bdlp.exe"
-            lib = next(root.glob("*mpv*.dll"))
+            exe = root / "BloodTube.exe"
+            lib = Path(os.environ["LOCALAPPDATA"]) / "BloodTube/v0.4.0/libmpv-2.dll"
         else:
-            print("Extracting", archive, flush=True)
-            subprocess.run(["tar", "-xzf", archive, "-C", folder], check=True, timeout=90)
-            exe, helper = root / "BloodTube", root / "bin/bdlp"
-            lib = next((root / "lib").glob("libmpv.so.*"))
-            env["LD_LIBRARY_PATH"] = str(lib.parent)
-            env["PATH"] = str(root / "bin") + os.pathsep + env["PATH"]
-            curl = root / "bin/curl"
-            for image in [root / "bin/BloodTube", curl]:
-                print("Checking libraries for", image, flush=True)
-                links = subprocess.check_output(["ldd", image], env=env, text=True, timeout=20)
-                if "not found" in links:
-                    raise RuntimeError(links)
-        if helper.exists() or any(f.name.lower() in ("bdlp", "bdlp.exe") for f in folder.rglob("*")):
-            raise RuntimeError("Unexpected bundled helper")
+            subprocess.run(["dpkg-deb", "-x", archive, folder], check=True)
+            exe = Path("/usr/bin/bloodtube")
+            lib = Path("/usr/lib/x86_64-linux-gnu/libmpv.so.2")
+        files = [f for f in folder.rglob("*") if f.is_file()]
+        for f in files:
+            if f.name.lower() in ("bdlp", "bdlp.exe") or f.suffix in (".dll", ".dylib", ".so") or ".so." in f.name:
+                raise RuntimeError(f"Unexpected bundled dependency {f}")
+        for name in ("LICENSE", "Blood-LICENSE", "Blood-UNICODE-LICENSE.txt", "README.txt"):
+            if not any(f.name == name and f.stat().st_size for f in files):
+                raise RuntimeError("Missing notice " + name)
         if sys.platform == "darwin":
             helper = Path.home() / "Library/Application Support/BloodTube/v0.4.0/bdlp"
         elif sys.platform == "win32":
@@ -157,11 +152,11 @@ def main():
         print("Checking curl", flush=True)
         subprocess.run([curl, "--version"], cwd=folder, env=env, check=True, timeout=15)
 
+        print("Testing application window", flush=True)
+        window(exe, folder, helper)
         # Release the library handle before deleting the Windows package.
         print("Testing decoder", lib, flush=True)
         subprocess.run([sys.executable, __file__, "--decode", lib, folder / "clip.y4m"], env=env, check=True, timeout=30)
-        print("Testing application window", flush=True)
-        window(exe, folder, helper)
         installed = helper.stat().st_mtime_ns
         window(exe, folder, helper, offline=True)
         if helper.stat().st_mtime_ns != installed:

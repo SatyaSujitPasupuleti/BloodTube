@@ -166,6 +166,11 @@ jobs:
           TAG: ${{ github.ref_name }}
         run: |
           [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
-          files=(BloodTube-macos-arm64.zip BloodTube-windows-x64.zip BloodTube-linux-x64.tar.gz)
+          files=(BloodTube-macos-arm64.zip BloodTube-windows-x64.zip BloodTube-linux-x64.deb)
+          ref=427981f4d5a53da52eaa1f70b75170bd23c2de46
+          curl -fsSL "https://codeload.github.com/anomalyco/blood/tar.gz/$ref" -o Blood-source.tar.gz
+          tar -tzf Blood-source.tar.gz > inventory
+          grep -Fx "blood-$ref/LICENSE" inventory
+          files+=(Blood-source.tar.gz)
           sha256sum "${files[@]}" > SHA256SUMS
-          gh release create "$TAG" --verify-tag --generate-notes "${files[@]}" SHA256SUMS
+          gh release create "$TAG" --verify-tag --notes "GPLv3. Corresponding source and build scripts are in the GitHub source archives and Blood-source.tar.gz. See the README for installation instructions and first-launch downloads." "${files[@]}" SHA256SUMS

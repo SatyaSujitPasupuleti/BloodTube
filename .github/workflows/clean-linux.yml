@@ -32,6 +32,7 @@ jobs:
             apt-get update -qq
             apt-get install -y --no-install-recommends python3 xvfb xdotool xauth mesa-vulkan-drivers fonts-dejavu-core ca-certificates
             if command -v bdlp || ldconfig -p | grep libmpv; then exit 1; fi
+            apt-get install -y --no-install-recommends /packages/BloodTube-linux-x64.deb
             export XDG_RUNTIME_DIR=$(mktemp -d)
-            timeout -k 5 210 xvfb-run -a -e /dev/stderr python3 -u /checks/verify_package.py /packages/BloodTube-linux-x64.tar.gz
+            timeout -k 5 450 xvfb-run -a -e /dev/stderr python3 -u /checks/verify_package.py /packages/BloodTube-linux-x64.deb
           '
