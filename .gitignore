@@ -26,6 +26,7 @@ cookies.txt
 /design/classic/*
 !/design/classic/featured.png
 !/design/classic/live.png
+!/design/classic/now-playing.png
 
 # Local profiling, coverage and native test products
 *.trace/
