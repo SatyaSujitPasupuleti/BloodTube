@@ -399,3 +399,26 @@ test "a closed panel cannot publish into a new discussion with the same token" {
     on(mut s,.Info("retry"))
     assert s.details.session.discussion.generation == 2
 }
+
+test "libmpv decodes local video and advances its playback clock" {
+    provide { Player, std.sys.Host } {
+        if Player.create() is .Some(h) {
+            defer Player.destroy(h)
+            assert prepare(h,true)
+            let path = std.sys.Env.var("BT_PLAYBACK_FIXTURE") ?? ""
+            assert !path.is_empty()
+            assert send(h,"loadfile \"$path\" replace")
+            let ticks: u64 = 0
+            while number(h,c"time-pos") < 0.25 && ticks < 100 {
+                std.sys.Clock.sleep(std.time.millis(50))
+                ticks += 1
+            }
+            assert number(h,c"time-pos") >= 0.25
+            assert number(h,c"width") == 64.0 && number(h,c"height") == 48.0
+            let s = State {}
+            apply(h,mut s,.Pause)
+            assert flag(h,c"pause")
+            apply(h,mut s,.Stop)
+        } else { assert false }
+    }
+}

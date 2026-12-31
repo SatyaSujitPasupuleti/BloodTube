@@ -90,13 +90,13 @@ Quit any earlier BloodTube process before launching the new build.
 
 ## Tests and code share
 
-After setup, run `make test` for the offline suite. Run `make build` for the desktop tests and application build. GitHub Actions runs these checks on pushes and pull requests. [Test coverage and commands](tests/README.md) explain which checks require macOS or a live session.
+After setup, run `make test` for the offline suite. Run `make build` for the desktop tests and application build. GitHub Actions runs native builds on macOS, Windows and Linux on pushes and pull requests. Windows and Linux also launch the portable client and check for a visible window. The offline player test decodes a locally generated clip with output disabled. Live YouTube access is separate. [Test coverage and commands](tests/README.md) explain which checks require macOS or a live session.
 
 Run `make stats` for Blood and Objective-C/C source line counts. The macOS figure includes shared code, the Blood window entry point and the Mac bridge. The combined figure adds the portable client once. Both exclude comments on their own lines, blanks, manifests, tests, tooling, dependencies and legacy code. Headers count because they implement much of the app.
 
 ## Regression checks
 
-For the migration gate, set `BT_EVAL_SPACE` to an inactive managed desktop ID and run `make parity` from a checkout containing Classic commit `06dbb5d`. This runs offline tests, builds one Desktop eval app, compares nine screens with Classic, runs all 16 live scenarios and prints the source mix. A failed step stops the gate. Fix the cause before starting a fresh run.
+For the migration gate, set `BT_EVAL_SPACE` to an inactive managed desktop ID and run `BT_CLASSIC_PNG=1 make parity` to compare against the frozen Classic PNG hashes. Checkouts containing Classic commit `06dbb5d` can also run `make parity` to render both versions. This runs offline tests, builds one Desktop eval app, compares nine screens with Classic, runs all 16 live scenarios and prints the source mix. A failed step stops the gate. Fix the cause before starting a fresh run.
 
 Run `make regression` with `BT_EVAL_SPACE` set to an inactive managed desktop ID for the full Desktop regression suite. The [evaluation guide](eval/README.md) explains how to build the separate muted playback runner, check performance budgets and exercise Live TV, fullscreen, subtitles and PiP. The normal app does not include the runner.
 

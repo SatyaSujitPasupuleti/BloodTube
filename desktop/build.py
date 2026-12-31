@@ -83,6 +83,13 @@ with tempfile.TemporaryDirectory() as tmp:
         sys.exit("Dependency fetch changed package.lock. Review the desktop package manifest.")
     if args.live:
         shutil.copyfile(root / "eval/DesktopLive.blood", dest / "live.blood")
+    # A tiny offline playback source for the native libmpv test. It lives only
+    # in the temporary package and is never bundled with the application.
+    with (dest / "playback.y4m").open("wb") as clip:
+        clip.write(b"YUV4MPEG2 W64 H48 F24:1 Ip A1:1 C420jpeg\n")
+        for frame in range(96):
+            clip.write(b"FRAME\n" + bytes([32 + frame]) * 3072 + bytes([128]) * 1536)
+    env["BT_PLAYBACK_FIXTURE"] = (dest / "playback.y4m").as_posix()
     target = out / binary
     if mac:
         name = "BloodTubeDesktopEval" if args.eval_player else "BloodTube"

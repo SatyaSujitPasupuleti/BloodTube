@@ -75,7 +75,7 @@ priv fn host_window(mounted: bool, facts: [u8]) -> i64 {
 
 // Only synchronous, argument-free Tube methods belong here. Scope keeps
 // commands from one plan from acquiring the meaning of another plan.
-fn host_method(key: str) -> str {
+priv fn host_method(key: str) -> str {
     match key {
         "startup.menus" => "installMenus"
         "startup.navigation" => "installNavigation"
