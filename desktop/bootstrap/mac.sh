@@ -1,6 +1,7 @@
 #!/bin/sh
 set -eu
 umask 077
+. "$1/download.sh"
 base="$HOME/Library/Application Support/BloodTube"
 dir="$base/iina-1.5.2"
 manifest="$1/mac.sha256"
@@ -16,9 +17,9 @@ cleanup() {
 }
 trap cleanup EXIT
 cd "$tmp"
-curl -q -fsSL --proto '=https' --max-time 180 --connect-timeout 12 \
-    https://github.com/iina/iina/releases/download/v1.5.2/IINA.v1.5.2.dmg -o runtime.dmg
-echo '59f72c0ce3d70f929ced4e4343124705db55fb2aa1acf46d7c8dd1e5b7134b17  runtime.dmg' | shasum -a 256 -c -
+download https://github.com/iina/iina/releases/download/v1.5.2/IINA.v1.5.2.dmg runtime.dmg 112444318 180
+echo '59f72c0ce3d70f929ced4e4343124705db55fb2aa1acf46d7c8dd1e5b7134b17  runtime.dmg' | shasum -a 256 -c - || { progress damaged; exit 1; }
+progress install
 mkdir mount libs
 hdiutil attach -readonly -quiet -nobrowse -mountpoint "$tmp/mount" runtime.dmg
 cp mount/IINA.app/Contents/Frameworks/*.dylib libs/

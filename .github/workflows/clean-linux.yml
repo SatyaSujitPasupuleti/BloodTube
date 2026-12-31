@@ -27,7 +27,7 @@ jobs:
           path: packages
       - name: Test in a fresh Ubuntu desktop environment without mpv
         run: |
-          docker run --init --rm -v "$PWD/packages:/packages:ro" -v "$PWD/scripts/ci:/checks:ro" ubuntu:24.04 bash -exc '
+          docker run --init --rm -e GITHUB_ACTIONS=true -v "$PWD/packages:/packages:ro" -v "$PWD/scripts/ci:/checks:ro" ubuntu:24.04 bash -exc '
             export DEBIAN_FRONTEND=noninteractive
             apt-get update -qq
             apt-get install -y --no-install-recommends python3 xvfb xdotool xauth mesa-vulkan-drivers fonts-dejavu-core ca-certificates

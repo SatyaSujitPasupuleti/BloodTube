@@ -2,5 +2,5 @@ Package: bloodtube
 Version: 0.1.1
 Architecture: amd64
 Maintainer: BloodTube contributors <21280975+SatyaSujitPasupuleti@users.noreply.github.com>
-Depends: libmpv2, libwayland-client0, libwayland-cursor0, libxkbcommon0, libxcb1, libxcb-randr0, libharfbuzz0b, libfontconfig1, libfreetype6, libdbus-1-3, libvulkan1, python3, curl, ca-certificates
+Depends: libmpv2, libwayland-client0, libwayland-cursor0, libxkbcommon0, libxcb1, libxcb-randr0, libharfbuzz0b, libfontconfig1, libfreetype6, libdbus-1-3, libvulkan1, python3, python3-gi, gir1.2-gtk-3.0, curl, ca-certificates
 Description: Desktop YouTube player with topic channels

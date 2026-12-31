@@ -23,7 +23,7 @@ cp videos/{Native.m,package.blood} "$work/videos/"
 if [[ ${1:-} == --player ]]; then
   app="$work/BloodTubeEval.app"
   mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
-  cp desktop/bootstrap/helper.sh "$app/Contents/Resources/"
+  cp desktop/bootstrap/helper.sh desktop/bootstrap/download.sh "$app/Contents/Resources/"
   cp eval/macos/*.h "$work/videos/"
   mv "$work/videos/Native.m" "$work/videos/Application.m"
   cp eval/macos/Player.m "$work/videos/Native.m"

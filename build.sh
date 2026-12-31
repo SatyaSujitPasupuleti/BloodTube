@@ -25,7 +25,7 @@ for p in ${@:-videos}; do
   app="$stage/$name.app"
   mkdir -p "$app/Contents/MacOS"
   (cd "$package"; blood check; blood lint; blood build -o "$app/Contents/MacOS/$name")
-  if [[ $p == videos ]]; then mkdir -p "$app/Contents/Resources"; cp desktop/bootstrap/helper.sh "$app/Contents/Resources/"; fi
+  if [[ $p == videos ]]; then mkdir -p "$app/Contents/Resources"; cp desktop/bootstrap/helper.sh desktop/bootstrap/download.sh "$app/Contents/Resources/"; fi
   cat > "$app/Contents/Info.plist" <<PLIST
 <plist version="1.0"><dict>
 <key>CFBundleExecutable</key><string>$name</string>

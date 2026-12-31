@@ -45,7 +45,36 @@ def decode(library, clip):
         mpv.mpv_terminate_destroy(h)
 
 
-def window(exe, folder, helper, offline=False):
+def retry_setup(app, blocker):
+    """Target only the deliberately blocked setup in the disposable runner."""
+    title = "BloodTube Setup — Retry"
+    if sys.platform == "win32":
+        user = c.windll.user32
+        user.FindWindowW.restype = user.FindWindowExW.restype = c.c_void_p
+        hwnd = c.c_void_p(user.FindWindowW(None, title))
+        owner = c.c_ulong()
+        user.GetWindowThreadProcessId(hwnd, c.byref(owner))
+        if owner.value != app.pid:
+            return False
+        button = c.c_void_p(user.FindWindowExW(hwnd, None, None, "Retry"))
+        if not button:
+            return False
+        blocker.unlink()
+        if not user.PostMessageW(button, 0xF5, 0, 0):  # BM_CLICK
+            raise RuntimeError("Retry click failed")
+    else:
+        result = subprocess.run(["xdotool", "search", "--onlyvisible", "--pid", str(app.pid),
+                                 "--all", "--name", "^" + title + "$"], capture_output=True, text=True)
+        if result.returncode:
+            return False
+        blocker.unlink()
+        target = result.stdout.splitlines()[0]
+        subprocess.run(["xdotool", "windowfocus", "--sync", target, "key", "Return"], check=True, timeout=8)
+    print("Pressed Retry in the native setup window", flush=True)
+    return True
+
+
+def window(exe, folder, helper, offline=False, blocker=None):
     if sys.platform == "darwin":
         probe = folder / "window.swift"
         probe.write_text("""
@@ -68,6 +97,10 @@ exit(found ? 0 : 1)
             time.sleep(1)
             if app.poll() is not None:
                 raise RuntimeError(f"App exited with {app.returncode}")
+            if blocker is not None:
+                if retry_setup(app, blocker):
+                    blocker = None
+                continue
             if sys.platform == "win32":
                 user = c.windll.user32
                 user.FindWindowW.restype = c.c_void_p
@@ -86,7 +119,9 @@ exit(found ? 0 : 1)
                     finally:
                         kernel.CloseHandle(handle)
             elif sys.platform == "darwin":
-                ready = subprocess.run([folder / "probe", str(app.pid)]).returncode == 0
+                process = subprocess.check_output(["ps", "-p", str(app.pid), "-o", "comm="], text=True)
+                ready = (process.strip().endswith("BloodTubeClient") and
+                         subprocess.run([folder / "probe", str(app.pid)]).returncode == 0)
             else:
                 ready = subprocess.run(["xdotool", "search", "--onlyvisible", "--name", "^BloodTube$"]).returncode == 0
             if ready and helper.is_file() and helper.stat().st_size > 7:
@@ -154,7 +189,16 @@ def main():
         subprocess.run([curl, "--version"], cwd=folder, env=env, check=True, timeout=15)
 
         print("Testing application window", flush=True)
-        window(exe, folder, helper)
+        blocker = None
+        if sys.platform != "darwin" and os.environ.get("GITHUB_ACTIONS") == "true":
+            blocker = helper.parent
+            blocker.parent.mkdir(parents=True, exist_ok=True)
+            blocker.touch(exist_ok=False)
+        try:
+            window(exe, folder, helper, blocker=blocker)
+        finally:
+            if blocker and blocker.is_file():
+                blocker.unlink()
         # Release the library handle before deleting the Windows package.
         print("Testing decoder", lib, flush=True)
         subprocess.run([sys.executable, __file__, "--decode", lib, folder / "clip.y4m"], env=env, check=True, timeout=30)

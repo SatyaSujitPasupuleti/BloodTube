@@ -43,7 +43,7 @@ def portable(out):
             notices(folder / "Notices")
             shutil.copy2(out / "BloodTube.exe", folder / "BloodTubeClient.exe")
             compiler = Path(os.environ["SystemRoot"]) / "Microsoft.NET/Framework64/v4.0.30319/csc.exe"
-            subprocess.run([compiler, "/target:winexe", "/out:" + str(folder / "BloodTube.exe"),
+            subprocess.run([compiler, "/target:winexe", "/codepage:65001", "/reference:System.Drawing.dll", "/out:" + str(folder / "BloodTube.exe"),
                             BOOT / "Launcher.cs"], check=True)
             with zipfile.ZipFile(out / "BloodTube-windows-x64.zip", "w", zipfile.ZIP_DEFLATED) as archive:
                 for item in folder.rglob("*"):
@@ -54,7 +54,7 @@ def portable(out):
         dest.mkdir(parents=True)
         notices(folder / "usr/share/doc/bloodtube")
         shutil.copy2(out / "BloodTube", dest / "BloodTube")
-        for file in ("helper.sh", "graphics.py"):
+        for file in ("helper.sh", "download.sh", "graphics.py", "setup.py"):
             shutil.copyfile(BOOT / file, dest / file)
         launcher = folder / "usr/bin/bloodtube"
         launcher.parent.mkdir()

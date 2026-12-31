@@ -7,7 +7,131 @@ using System.Net;
 using System.Security.Cryptography;
 using System.Windows.Forms;
 
-class Launcher {
+using System.ComponentModel;
+using System.Drawing;
+using System.Drawing.Drawing2D;
+
+class Launcher : Form {
+    sealed class Banner : Panel {
+        protected override void OnPaint(PaintEventArgs e) {
+            var g = e.Graphics;
+            using (var bg = new LinearGradientBrush(ClientRectangle, Color.FromArgb(184,204,225),
+                       Color.FromArgb(80,109,145), 90f))
+                g.FillRectangle(bg, ClientRectangle);
+            using (var brand = new Font("Segoe UI", 14, FontStyle.Bold))
+            using (var title = new Font("Segoe UI", 11, FontStyle.Bold)) {
+                float offset = g.MeasureString("Blood",brand).Width;
+                var badge = new RectangleF(15+offset,11,g.MeasureString("Tube",brand).Width+4,32);
+                using (var red = new LinearGradientBrush(badge, Color.FromArgb(255,85,64),Color.FromArgb(165,8,4),90f))
+                using (var path = new GraphicsPath()) {
+                    g.SmoothingMode = SmoothingMode.AntiAlias;
+                    path.AddArc(badge.Left,badge.Top,12,12,180,90);
+                    path.AddArc(badge.Right-12,badge.Top,12,12,270,90);
+                    path.AddArc(badge.Right-12,badge.Bottom-12,12,12,0,90);
+                    path.AddArc(badge.Left,badge.Bottom-12,12,12,90,90);
+                    path.CloseFigure();
+                    g.FillPath(red,path);
+                }
+                g.DrawString("Blood",brand,Brushes.MidnightBlue,16,14);
+                g.DrawString("Tube",brand,Brushes.White,badge.Left+2,14);
+                g.DrawString("Setup",title,Brushes.White,Width-70,17);
+            }
+        }
+    }
+
+    readonly Label heading = new Label { Left=22, Top=74, Width=350, Height=28, Font=new Font("Segoe UI", 12, FontStyle.Bold) };
+    readonly Label detail = new Label { Left=22, Top=136, Width=412, Height=52 };
+    readonly Label step = new Label { Left=375, Top=78, Width=60, TextAlign=ContentAlignment.TopRight };
+    readonly ProgressBar bar = new ProgressBar { Left=22, Top=109, Width=412, Height=15 };
+    readonly Button retry = new Button { Text="Retry", Left=350, Top=194, Width=84, Height=30 };
+    readonly Button quit = new Button { Text="Cancel", Left=258, Top=194, Width=84, Height=30 };
+    readonly string directory;
+    volatile bool cancelled;
+    volatile WebRequest pending;
+    bool running;
+    string component;
+
+    Launcher(string dir) {
+        directory = dir;
+        Text = "BloodTube Setup";
+        Font = new Font("Segoe UI", 10);
+        BackColor = Color.FromArgb(241,244,248);
+        ForeColor = Color.FromArgb(30,52,78);
+        ClientSize = new Size(456,244);
+        FormBorderStyle = FormBorderStyle.FixedDialog;
+        StartPosition = FormStartPosition.CenterScreen;
+        MaximizeBox = false;
+        Controls.AddRange(new Control[] { new Banner { Dock=DockStyle.Top, Height=54 }, heading, detail, step, bar, retry, quit });
+        CancelButton = quit;
+        quit.Click += delegate { Close(); };
+        retry.Click += delegate { StartSetup(); };
+        Shown += delegate { StartSetup(); };
+        FormClosing += delegate(object sender, FormClosingEventArgs args) {
+            if (running) {
+                args.Cancel = true;
+                cancelled = true;
+                heading.Text = "Closing setup…";
+                quit.Enabled = false;
+                var request = pending;
+                if (request != null) request.Abort();
+            }
+        };
+    }
+
+    void Report(string action, long current=0, long total=0) {
+        if (cancelled) throw new OperationCanceledException();
+        string name = component;
+        BeginInvoke((Action)delegate {
+            if (cancelled) return;
+            heading.Text = action + " " + name;
+            step.Text = name == "video helper" ? "1 of 2" : "2 of 2";
+            bar.Style = total > 0 ? ProgressBarStyle.Continuous : ProgressBarStyle.Marquee;
+            if (total > 0) bar.Value = (int)Math.Min(100,current*100/total);
+            detail.Text = total > 0 ? String.Format("{0:F1} of {1:F1} MB  •  {2}%",current/1e6,total/1e6,bar.Value)
+                : current > 0 ? String.Format("{0:F1} MB downloaded",current/1e6)
+                : "BloodTube will open automatically when setup finishes.";
+        });
+    }
+
+    void StartSetup() {
+        Text = "BloodTube Setup";
+        running = true;
+        retry.Visible = false;
+        AcceptButton = null;
+        quit.Left = 350;
+        quit.Text = "Cancel";
+        var worker = new BackgroundWorker();
+        worker.DoWork += delegate {
+            component = "video helper";
+            Report("Checking");
+            Install(directory);
+            component = "video player";
+            Report("Checking");
+            Player(directory);
+        };
+        worker.RunWorkerCompleted += delegate(object sender, RunWorkerCompletedEventArgs args) {
+            running = false;
+            if (cancelled || args.Error == null) {
+                DialogResult = cancelled ? DialogResult.Cancel : DialogResult.OK;
+                Close();
+                return;
+            }
+            heading.Text = "Setup couldn’t finish";
+            bar.Style = ProgressBarStyle.Continuous;
+            bar.Value = 0;
+            detail.Text = args.Error is WebException ? "Can’t download from GitHub. Check your internet connection and retry."
+                : args.Error.Message.Contains("checksum") ? "The download failed verification. Retry to get a fresh copy."
+                : "Check available disk space and write permissions, then retry.";
+            quit.Text = "Quit";
+            quit.Left = 258;
+            retry.Visible = true;
+            AcceptButton = retry;
+            retry.Focus();
+            Text = "BloodTube Setup — Retry";
+        };
+        worker.RunWorkerAsync();
+    }
+
     const string Version = "v0.4.0";
     const string Digest = "DD3D91835A505A4A3D5CF60B0DCB8188A32109FD5F06DB288E0D8BC63F84E0B8";
 
@@ -18,7 +142,7 @@ class Launcher {
             return BitConverter.ToString(sha.ComputeHash(stream)).Replace("-", "") == digest;
     }
 
-    static void Install(string dir) {
+    void Install(string dir) {
         Directory.CreateDirectory(dir);
         string target = Path.Combine(dir, "bdlp.exe");
         if (Valid(target)) return;
@@ -31,27 +155,44 @@ class Launcher {
         } finally { File.Delete(temp); }
     }
 
-    static void Download(string url, string temp) {
+    void Download(string url, string temp) {
         ServicePointManager.SecurityProtocol = SecurityProtocolType.Tls12;
         var request = WebRequest.Create(url);
         request.Timeout = 180000;
+        pending = request;
+        Report("Downloading");
         using (var response = request.GetResponse()) {
             if (response.ResponseUri.Scheme != "https") throw new IOException("Insecure redirect");
             using (var input = response.GetResponseStream())
-            using (var output = File.Create(temp)) input.CopyTo(output);
+            using (var output = File.Create(temp)) {
+                byte[] buffer = new byte[65536];
+                var timer = Stopwatch.StartNew();
+                int n;
+                while ((n = input.Read(buffer,0,buffer.Length)) > 0) {
+                    output.Write(buffer,0,n);
+                    if (timer.ElapsedMilliseconds >= 100) {
+                        Report("Downloading",output.Length,response.ContentLength);
+                        timer.Restart();
+                    }
+                }
+                Report("Downloading",output.Length,response.ContentLength);
+            }
+            pending = null;
+            Report("Verifying");
         }
     }
 
-    static void Player(string dir) {
-        const string hash = "0CDEA144D82472C0FA7B74E6184D30CBEA123D2BCAD9F4F8DEC9BDED4FCCB62A";
+    void Player(string dir) {
+
         string target = Path.Combine(dir, "libmpv-2.dll");
-        if (Valid(target, hash)) return;
+        if (Valid(target, PlayerHash)) return;
         string stage = Directory.CreateDirectory(Path.Combine(dir, Path.GetRandomFileName())).FullName;
         try {
             string archive = Path.Combine(stage, "runtime.7z");
             Download("https://github.com/shinchiro/mpv-winbuild-cmake/releases/download/20261210/mpv-dev-x86_64-20261210-git-afd386480c.7z", archive);
             if (!Valid(archive, "9F7CB0C52E4E1297AA5AB2E33FE59273B81646A8D93B9361042D8D4C875D3AF5"))
                 throw new IOException("Player archive checksum mismatch.");
+            Report("Installing");
             var unpack = new ProcessStartInfo(Path.Combine(Environment.SystemDirectory, "tar.exe"), "-xf runtime.7z libmpv-2.dll");
             unpack.WorkingDirectory = stage;
             unpack.UseShellExecute = false;
@@ -61,17 +202,26 @@ class Launcher {
                 if (tar.ExitCode != 0) throw new IOException("Windows tar could not extract the player.");
             }
             string dll = Path.Combine(stage, "libmpv-2.dll");
-            if (!Valid(dll, hash)) throw new IOException("Player checksum mismatch.");
+            if (!Valid(dll, PlayerHash)) throw new IOException("Player checksum mismatch.");
             if (File.Exists(target)) File.Replace(dll, target, null);
             else File.Move(dll, target);
         } finally { Directory.Delete(stage, true); }
     }
 
+    const string PlayerHash = "0CDEA144D82472C0FA7B74E6184D30CBEA123D2BCAD9F4F8DEC9BDED4FCCB62A";
+    [STAThread]
     static int Main() {
         try {
             string dir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "BloodTube", Version);
-            Install(dir);
-            Player(dir);
+            bool ready = false;
+            try {
+                ready = Valid(Path.Combine(dir,"bdlp.exe")) && Valid(Path.Combine(dir,"libmpv-2.dll"), PlayerHash);
+            } catch (IOException) {} catch (UnauthorizedAccessException) {}
+            if (!ready) {
+                Application.EnableVisualStyles();
+                using (var setup = new Launcher(dir))
+                    if (setup.ShowDialog() != DialogResult.OK) return 0;
+            }
             string root = AppDomain.CurrentDomain.BaseDirectory;
             var info = new ProcessStartInfo(Path.Combine(root, "BloodTubeClient.exe"));
             info.UseShellExecute = false;
