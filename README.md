@@ -38,7 +38,7 @@ Pick a quality up to **4K** when the video offers it. The resolution under the t
 | Windows 11 x64, Direct3D 12 | Extract `BloodTube-windows-x64.zip`. Open `BloodTube.exe` and keep the folder together. |
 | Ubuntu 24.04 x64, Vulkan | In your download folder run `sudo apt install ./BloodTube-linux-x64.deb`, then run `bloodtube`. |
 
-**Stay online for the first launch.** The app verifies and saves its video tools from GitHub. The first window can take a few minutes to appear. Ubuntu installs the player through APT. [What gets downloaded](desktop/README.md#release-packages)
+**Stay online for the first launch.** The app verifies and saves its video tools from GitHub. In v0.1.1 the first window can take a few minutes to appear. New source builds show [setup progress and a Retry button](desktop/README.md#release-packages) during installation. Ubuntu installs the player through APT. [What gets downloaded](desktop/README.md#release-packages)
 
 The Mac app is ad-hoc signed and has no Apple notarization. The Windows app is unsigned. Your system may warn you or block launch.
 

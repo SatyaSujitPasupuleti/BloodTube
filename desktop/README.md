@@ -40,7 +40,9 @@ Run `BT_EVAL_SPACE=<inactive-ID> ./eval/verify.sh desktop` with the placeholder 
 
 The [workflow](../.github/workflows/checks.yml) builds packages on native runners. Use `python3 desktop/build.py` for Mac or `python3 desktop/build.py --package` on Windows or Ubuntu with the [CI build dependencies](../scripts/ci). The launcher and its client must stay together. No Blood installation is needed to run a package.
 
-All three launchers obtain [bdlp v0.4.0](https://github.com/extoci/bdlp/releases/tag/v0.4.0) directly from GitHub. They check the SHA-256 digest before use and replace a damaged cache on restart. Check internet access and disk space if the first launch fails.
+All three launchers obtain [bdlp v0.4.0](https://github.com/extoci/bdlp/releases/tag/v0.4.0) directly from GitHub. They check the SHA-256 digest before use and replace a damaged cache on restart. During downloads, the native setup window shows the current component, bytes transferred and percentage. Verification and installation use a moving indicator. Choose **Cancel** to stop setup or **Retry** after fixing a network or storage problem. Retry checks the cache and reuses completed components. A verified cache skips the setup window on subsequent launches.
+
+Setup runs before the Blood UI and media libraries are available. The [AppKit launcher](bootstrap/Launcher.m), [Windows Forms launcher](bootstrap/Launcher.cs) and [GTK launcher](bootstrap/setup.py) use the platform controls with a shared visual layout. The Ubuntu package installs GTK 3 and its Python bindings through APT. The [Unix download script](bootstrap/download.sh) reports progress only to setup. Normal extraction requests still return just the helper path.
 
 | Package | Playback and graphics | Per-user storage |
 | --- | --- | --- |
