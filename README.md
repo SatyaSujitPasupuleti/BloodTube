@@ -30,13 +30,17 @@ Pick a quality up to **4K** when the video offers it. The resolution under the t
 
 ## Get BloodTube
 
-**[Download v0.1.0 source](https://github.com/SatyaSujitPasupuleti/BloodTube/releases/tag/v0.1.0)** · [Build on Mac](#build) · [Build on Windows or Linux](desktop/README.md#portable-client)
+[**Download BloodTube v0.1.1**](https://github.com/SatyaSujitPasupuleti/BloodTube/releases/tag/v0.1.1) · [Build from source](#build)
 
-This first release requires a local build. We're checking redistribution permissions for the bundled video tools before shipping ready-to-run packages.
+| Your computer | How to start |
+| --- | --- |
+| Apple silicon Mac, macOS 15+ | Unzip `BloodTube-macos-arm64.zip`, move BloodTube to Applications and open it. |
+| Windows 11 x64, Direct3D 12 | Extract `BloodTube-windows-x64.zip`. Open `BloodTube.exe` and keep the folder together. |
+| Ubuntu 24.04 x64, Vulkan | In your download folder run `sudo apt install ./BloodTube-linux-x64.deb`, then run `bloodtube`. |
 
-The current Mac build and preview packages download [bdlp](https://github.com/extoci/bdlp/releases/tag/v0.4.0) from GitHub on first launch. BloodTube verifies the download and reuses it on later launches. [Setup details](desktop/README.md#release-packages)
+**Stay online for the first launch.** The app verifies and saves its video tools from GitHub. The first window can take a few minutes to appear. Ubuntu installs the player through APT. [What gets downloaded](desktop/README.md#release-packages)
 
-Supported build targets include Apple silicon Macs running macOS 15+, Windows x64 with Direct3D 12 and Ubuntu 24.04 x64 with Vulkan.
+The Mac app is ad-hoc signed and has no Apple notarization. The Windows app is unsigned. Your system may warn you or block launch.
 
 **Windows and Linux** use a separate video window. Choose **Float video** to keep it on top, then **Restore window** to bring it back. Embedded playback and system Picture in Picture are Mac features. [Platform details](desktop/README.md#release-packages)
 
@@ -81,3 +85,7 @@ open out/desktop/BloodTube.app
 ```
 
 [Windows and Linux builds](desktop/README.md#portable-client) · [Development guide](docs/development.md) · [Tests](tests/README.md) · [Playback benchmarks](eval/README.md)
+
+## License
+
+BloodTube is free software under the [GNU GPL version 3 only](LICENSE) and comes without warranty. The release includes BloodTube source, build scripts and a matching Blood source archive. [Third-party notices](desktop/notices/README.txt) cover the components included with the app. Separately downloaded tools retain their own licenses.

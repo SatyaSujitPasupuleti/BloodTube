@@ -4,7 +4,7 @@ Copyright 2026 BloodTube contributors. Provided without warranty.
 The release page provides the matching BloodTube source, build scripts and
 Blood compiler/runtime/UI source (427981f4d5a53da52eaa1f70b75170bd23c2de46).
 https://github.com/SatyaSujitPasupuleti/BloodTube/releases
-See Blood-LICENSE and Blood-UNICODE-LICENSE.txt for third-party notices.
+See the Blood folder for the MIT, Unicode and other third-party notices.
 
 External software obtained separately by the installer or operating system
 retains its own licenses. No bdlp, mpv, FFmpeg or wgpu binaries are included.

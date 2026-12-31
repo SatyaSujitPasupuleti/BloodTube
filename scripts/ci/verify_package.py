@@ -137,8 +137,9 @@ def main():
         for f in files:
             if f.name.lower() in ("bdlp", "bdlp.exe") or f.suffix in (".dll", ".dylib", ".so") or ".so." in f.name:
                 raise RuntimeError(f"Unexpected bundled dependency {f}")
-        for name in ("LICENSE", "Blood-LICENSE", "Blood-UNICODE-LICENSE.txt", "README.txt"):
-            if not any(f.name == name and f.stat().st_size for f in files):
+        notices = next(f.parent for f in files if f.name == "README.txt")
+        for name in ("LICENSE", "Blood/LICENSE", "Blood/UNICODE-LICENSE.txt", "Blood/THIRD-PARTY-NOTICES.md"):
+            if not (notices / name).stat().st_size:
                 raise RuntimeError("Missing notice " + name)
         if sys.platform == "darwin":
             helper = Path.home() / "Library/Application Support/BloodTube/v0.4.0/bdlp"

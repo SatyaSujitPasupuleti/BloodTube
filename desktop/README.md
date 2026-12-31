@@ -11,7 +11,7 @@ python3 desktop/build.py
 open out/desktop/BloodTube.app
 ```
 
-The first build fetches the dependencies pinned in [package.lock](package.lock) and validates the lock before running frozen checks. The build also writes an ad-hoc signed archive to `out/desktop/BloodTube.zip`. The archive includes a private copy of libmpv with its linked dependencies. The build checks the strict signature before copying to the workspace because cloud storage can attach Finder metadata.
+The first build fetches the dependencies pinned in [package.lock](package.lock) and validates the lock before running frozen checks. The build also writes an ad-hoc signed archive to `out/desktop/BloodTube.zip`. Homebrew libmpv is used at link time. The launcher obtains the runtime separately. The build checks the strict signature before copying to the workspace because cloud storage can attach Finder metadata.
 
 ## How it works
 
@@ -38,18 +38,16 @@ Run `BT_EVAL_SPACE=<inactive-ID> ./eval/verify.sh desktop` with the placeholder 
 
 ## Release packages
 
-The [Actions workflow](../.github/workflows/checks.yml) builds release candidates on pushes, pull requests and manual runs. Download the matching package artifact, then extract the archive inside it. Keep the extracted directory together.
+The [workflow](../.github/workflows/checks.yml) builds packages on native runners. Use `python3 desktop/build.py` for Mac or `python3 desktop/build.py --package` on Windows or Ubuntu with the [CI build dependencies](../scripts/ci). The launcher and its client must stay together. No Blood installation is needed to run a package.
 
-| Package | Start | Host requirements |
+All three launchers obtain [bdlp v0.4.0](https://github.com/extoci/bdlp/releases/tag/v0.4.0) directly from GitHub. They check the SHA-256 digest before use and replace a damaged cache on restart. Check internet access and disk space if the first launch fails.
+
+| Package | Playback and graphics | Per-user storage |
 | --- | --- | --- |
-| BloodTube-macos-arm64.zip | Open BloodTube.app | Apple silicon, macOS 15 or later |
-| BloodTube-windows-x64.zip | BloodTube/BloodTube.exe | x64 Windows with system curl and Direct3D 12 |
-| BloodTube-linux-x64.tar.gz | Run BloodTube/BloodTube | Ubuntu 24.04 x64 or compatible glibc, desktop fonts, display server and Vulkan driver |
+| Apple silicon ZIP | Downloads the [IINA v1.5.2 disk image](https://github.com/iina/iina/releases/tag/v1.5.2), verifies its digest, mounts it read-only, copies the player libraries and discards the image. IINA itself is never launched. | `~/Library/Application Support/BloodTube/` |
+| Windows x64 ZIP | Windows tar extracts only the player DLL from the verified [mpv development archive](https://github.com/shinchiro/mpv-winbuild-cmake/releases/tag/20261210). | `%LOCALAPPDATA%/BloodTube/v0.4.0/` |
+| Ubuntu 24.04 amd64 DEB | APT installs [libmpv2](https://packages.ubuntu.com/noble/libmpv2) and its dependencies. First launch verifies and extracts [wgpu-native](https://github.com/gfx-rs/wgpu-native/releases/tag/v29.0.1.1). | `$XDG_DATA_HOME/bloodtube/` or `~/.local/share/bloodtube/` |
 
-All three packages include the playback library. On first launch BloodTube downloads [bdlp v0.4.0](https://github.com/extoci/bdlp/releases/tag/v0.4.0) directly from its publisher over HTTPS. The launcher checks SHA-256 before installation and on each startup. Restart with network access to retry a failed installation. The executable lives under `~/Library/Application Support/BloodTube/v0.4.0` on Mac, `%LOCALAPPDATA%/BloodTube/v0.4.0` on Windows or `$XDG_DATA_HOME/bloodtube/v0.4.0` on Linux (default data directory `~/.local/share`).
+The [bootstrap code](bootstrap) pins downloads and verifies cached files. The [clean install checks](../scripts/ci/verify_package.py) inspect package contents and notices, start the app, test local decoding, reopen with cached files and repair a corrupted extractor. They do not cover live streaming, physical audio output, hardware acceleration or OS warnings.
 
-Linux also ships curl and the linked graphics and media libraries. The Linux launcher sets library and helper paths for the application process. No Blood installation is required. Source builds still need the toolchains above. To package locally use `python3 desktop/build.py --package` in a matching build environment. Windows needs `BT_MPV_DLL` set to the DLL associated with the import library.
-
-The clean install jobs use new hosted runners. Linux runs inside a fresh Ubuntu container with Xvfb and software Vulkan. Tests check first launch, cache reuse, repair of a corrupted helper, a local video through the bundled decoder and a visible application window. They do not verify live YouTube access, hardware acceleration, physical audio output or OS download warnings.
-
-The source-only tag `v0.1.0` skips package automation. Pushing another version tag such as `v1.0.0` runs the same checks and then publishes the exact archives with SHA256SUMS to GitHub Releases. Ordinary commits do not create releases. The macOS app is ad-hoc signed, without Apple notarization. Windows binaries have no project signing certificate. Review upstream redistribution terms, including bdlp and the linked media libraries, before external distribution.
+Version tags other than the source-only v0.1.0 trigger release packaging after those checks pass. GitHub provides source for the tagged client and build scripts. Blood-source.tar.gz contains the matching compiler, runtime, standard library and UI source. The release also provides SHA256SUMS.

@@ -103,7 +103,7 @@ with tempfile.TemporaryDirectory() as tmp:
         shutil.copy2(root / "desktop/bootstrap/helper.sh", resources / "helper.sh")
         info = dict(CFBundleExecutable=name, CFBundleName=name, CFBundlePackageType="APPL",
                     CFBundleIdentifier="local.bloodtube.desktop.eval" if args.eval_player else "local.bloodtube.desktop",
-                    CFBundleVersion="1", NSHighResolutionCapable=True, LSUIElement=args.eval_player)
+                    CFBundleVersion="2", CFBundleShortVersionString="0.1.1", NSHighResolutionCapable=True, LSUIElement=args.eval_player)
         (bundle / "Contents/Info.plist").write_bytes(plistlib.dumps(info))
     for command in (["check"], ["test"], ["build", "-o", str(target)]):
         subprocess.run([compiler, *command, "--frozen"], cwd=dest, env=env, check=True)

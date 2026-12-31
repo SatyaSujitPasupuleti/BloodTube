@@ -28,7 +28,7 @@ Use **Audio** beside Channel & Comments to choose an alternate soundtrack when a
 
 ## Channel and comments
 
-While playing a video, click **Channel & Comments** to open a side panel. About shows available channel and video metadata. **Comments** requests up to 20 top-level public comments through the bundled helper. Reading comments does not require sign-in. Use **View channel** to browse uploads with the current video in PiP. Close the panel to restore the full video area. Changing videos dismisses the panel.
+While playing a video, click **Channel & Comments** to open a side panel. About shows available channel and video metadata. **Comments** requests up to 20 top-level public comments through the video helper. Reading comments does not require sign-in. Use **View channel** to browse uploads with the current video in PiP. Close the panel to restore the full video area. Changing videos dismisses the panel.
 
 ## Now Playing
 
