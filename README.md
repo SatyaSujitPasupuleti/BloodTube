@@ -1,5 +1,7 @@
 # BloodTube
 
+See [release packages](desktop/README.md#release-packages) for installation, platform requirements and clean-machine checks.
+
 [BloodTube Desktop](desktop/README.md) builds the Blood-owned Mac window with Classic views, embedded playback and system PiP. Build it with `python3 desktop/build.py` after the [setup steps](#build). The Windows and Linux targets use the standalone player. See the [migration notes](docs/blood-first.md) for platform coverage.
 
 ## Repository map
@@ -68,7 +70,7 @@ By default switching apps, hiding BloodTube or minimizing the player pauses play
 
 The shared playback bar offers Play or Pause, Mute, seeking, elapsed time, PiP and Full Screen at every quality. Choose **1440p** or **2160p** for full resolution when a video offers direct VP9 video and AAC audio. BloodTube remembers the selection. Check the height under the title to confirm actual playback. The player uses libmpv with VideoToolbox and feeds frames to an Apple sample buffer layer for native Picture in Picture. Switching streams can briefly rebuffer.
 
-Auto uses AVPlayer. HLS choices are upper limits and can exceed what AVPlayer actually plays. Source means a single combined MP4. Without the Homebrew library, the mpv options disappear. See the [Chrome comparison and regression eval](eval/README.md).
+Auto uses AVPlayer. HLS choices are upper limits and can exceed what AVPlayer actually plays. Source means a single combined MP4. Desktop release packages include libmpv. The standalone Classic target uses Homebrew for high-resolution playback. See the [Chrome comparison and regression eval](eval/README.md).
 
 ## Google account
 

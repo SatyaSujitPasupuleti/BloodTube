@@ -1,7 +1,7 @@
 #!/bin/bash
 set -euo pipefail
 sudo apt-get update -qq
-sudo apt-get install -y clang-19 lld-19 libmpv-dev libwayland-dev libxkbcommon-dev \
+sudo apt-get install -y curl clang-19 lld-19 libmpv-dev libwayland-dev libxkbcommon-dev \
     libxcb1-dev libxcb-randr0-dev libharfbuzz-dev libfontconfig-dev libfreetype-dev \
     libdbus-1-dev mesa-vulkan-drivers xvfb xauth xdotool
 echo 'BLOOD_CC=clang-19' >> "$GITHUB_ENV"

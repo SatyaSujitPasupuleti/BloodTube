@@ -113,8 +113,11 @@ def portable(out):
         libs.mkdir()
         notices = folder / "Notices"
         notices.mkdir()
-        names = []
-        for exe in (binary, resource):
+        # bdlp invokes curl. Minimal Linux desktops may have libcurl only.
+        curl = binary.with_name("curl")
+        shutil.copy2("/usr/bin/curl", curl)
+        names = ["*/curl"]
+        for exe in (binary, resource, curl):
             for name, source in linux_libraries(exe):
                 dest = libs / name
                 if dest.exists():

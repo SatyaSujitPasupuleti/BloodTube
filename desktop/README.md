@@ -12,7 +12,7 @@ python3 desktop/build.py
 open out/desktop/BloodTube.app
 ```
 
-The first build fetches the dependencies pinned in [package.lock](package.lock) and validates the lock before running frozen checks. The build also writes an ad-hoc signed archive to `out/desktop/BloodTube.zip`. The archive requires the installed libmpv. The build checks the strict signature before copying to the workspace because cloud storage can attach Finder metadata.
+The first build fetches the dependencies pinned in [package.lock](package.lock) and validates the lock before running frozen checks. The build also writes an ad-hoc signed archive to `out/desktop/BloodTube.zip`. The archive includes the extractor and a private copy of libmpv with its linked dependencies. The build checks the strict signature before copying to the workspace because cloud storage can attach Finder metadata.
 
 ## How it works
 
@@ -35,3 +35,20 @@ Use the [native UI toolchain](https://github.com/anomalyco/blood/blob/427981f4d5
 Run `python3 desktop/build.py --live --cross-check` for model, headless search and playback tests and Linux and Windows compiler IR. IR generation does not link native libraries or exercise the destination window managers.
 
 Run `BT_EVAL_SPACE=<inactive-ID> ./eval/verify.sh desktop` with the placeholder replaced by an inactive managed Space ID for the Mac client. See [the regression guide](../eval/README.md) for the separate visual comparison and system PiP checks.
+
+
+## Release packages
+
+The [Actions workflow](../.github/workflows/checks.yml) builds release candidates on pushes, pull requests and manual runs. Download the matching package artifact, then extract the archive inside it. Keep the extracted directory together.
+
+| Package | Start | Host requirements |
+| --- | --- | --- |
+| BloodTube-macos-arm64.zip | Open BloodTube.app | Apple silicon, macOS 15 or later |
+| BloodTube-windows-x64.zip | BloodTube/BloodTube.exe | x64 Windows with system curl and Direct3D 12 |
+| BloodTube-linux-x64.tar.gz | Run BloodTube/BloodTube | Ubuntu 24.04 x64 or compatible glibc, desktop fonts, display server and Vulkan driver |
+
+The portable packages include the extractor and playback library. Linux also ships curl and the linked graphics and media libraries. The Linux launcher sets library and helper paths for the application process. No Blood installation is required. Source builds still need the toolchains above. To package locally use `python3 desktop/build.py --package` in a matching build environment. Windows needs `BT_MPV_DLL` set to the DLL associated with the import library.
+
+The clean install jobs use new hosted runners. Linux runs inside a fresh Ubuntu container with Xvfb and software Vulkan. Tests check helper startup, a local video through the bundled decoder and a visible application window. They do not verify live YouTube access, hardware acceleration, physical audio output or OS download warnings.
+
+Pushing a version tag such as `v1.0.0` runs the same checks and then publishes the exact archives with SHA256SUMS to the private repository. Ordinary commits do not create releases. The macOS app is ad-hoc signed, without Apple notarization. Windows binaries have no project signing certificate. Review upstream redistribution terms, including bdlp and the linked media libraries, before external distribution.

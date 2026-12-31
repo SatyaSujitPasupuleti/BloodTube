@@ -50,7 +50,7 @@ def window(exe, folder):
         probe = folder / "window.swift"
         probe.write_text("""
 import CoreGraphics
-import Darwin
+import Foundation
 let pid = Int(CommandLine.arguments[1])!
 let windows = CGWindowListCopyWindowInfo(.optionOnScreenOnly,kCGNullWindowID) as! [[String:Any]]
 let found = windows.contains { row in
@@ -93,6 +93,8 @@ def main():
     with tempfile.TemporaryDirectory(prefix="Clean machine ") as name:
         folder = Path(name)
         root = folder / "BloodTube"
+        env = os.environ.copy()
+        curl = "curl.exe" if sys.platform == "win32" else "curl"
         if sys.platform == "darwin":
             subprocess.run(["ditto", "-x", "-k", archive, folder], check=True)
             app = folder / "BloodTube.app"
@@ -116,16 +118,17 @@ def main():
             subprocess.run(["tar", "-xzf", archive, "-C", folder], check=True)
             exe, helper = root / "BloodTube", root / "bin/bdlp"
             lib = next((root / "lib").glob("libmpv.so.*"))
-            env = dict(os.environ, LD_LIBRARY_PATH=str(lib.parent))
-            for image in [root / "bin/BloodTube"]:
+            env["LD_LIBRARY_PATH"] = str(lib.parent)
+            env["PATH"] = str(root / "bin") + os.pathsep + env["PATH"]
+            curl = root / "bin/curl"
+            for image in [root / "bin/BloodTube", curl]:
                 links = subprocess.check_output(["ldd", image], env=env, text=True)
                 if "not found" in links:
                     raise RuntimeError(links)
-            subprocess.run([sys.executable, __file__, "--decode", lib, folder / "clip.y4m"], env=env, check=True)
-        subprocess.run([helper, "--version"], cwd=folder, check=True)
-        if sys.platform != "linux":
-            # Release the library handle before deleting the Windows package.
-            subprocess.run([sys.executable, __file__, "--decode", lib, folder / "clip.y4m"], check=True)
+        subprocess.run([curl, "--version"], cwd=folder, env=env, check=True)
+        subprocess.run([helper, "--version"], cwd=folder, env=env, check=True)
+        # Release the library handle before deleting the Windows package.
+        subprocess.run([sys.executable, __file__, "--decode", lib, folder / "clip.y4m"], env=env, check=True)
         window(exe, folder)
 
 
