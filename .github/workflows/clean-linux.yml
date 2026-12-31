@@ -1,0 +1,37 @@
+name: Ubuntu package verification
+on:
+  workflow_call:
+  workflow_dispatch:
+    inputs:
+      run:
+        description: Build run ID containing the Linux package
+        required: true
+        type: string
+permissions:
+  contents: read
+  actions: read
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+          sparse-checkout: scripts/ci
+      - uses: actions/download-artifact@v8
+        with:
+          github-token: ${{ github.token }}
+          run-id: ${{ inputs.run || github.run_id }}
+          name: package-ubuntu-24.04
+          path: packages
+      - name: Test in a fresh Ubuntu desktop environment without mpv
+        run: |
+          docker run --init --rm -v "$PWD/packages:/packages:ro" -v "$PWD/scripts/ci:/checks:ro" ubuntu:24.04 bash -exc '
+            export DEBIAN_FRONTEND=noninteractive
+            apt-get update -qq
+            apt-get install -y --no-install-recommends python3 xvfb xdotool xauth mesa-vulkan-drivers fonts-dejavu-core ca-certificates
+            if command -v bdlp || ldconfig -p | grep libmpv; then exit 1; fi
+            export XDG_RUNTIME_DIR=$(mktemp -d)
+            timeout -k 5 210 xvfb-run -a -e /dev/stderr python3 -u /checks/verify_package.py /packages/BloodTube-linux-x64.tar.gz
+          '

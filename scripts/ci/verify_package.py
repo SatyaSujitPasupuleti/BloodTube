@@ -115,20 +115,25 @@ def main():
             exe, helper = root / "BloodTube.exe", root / "bdlp.exe"
             lib = next(root.glob("*mpv*.dll"))
         else:
-            subprocess.run(["tar", "-xzf", archive, "-C", folder], check=True)
+            print("Extracting", archive, flush=True)
+            subprocess.run(["tar", "-xzf", archive, "-C", folder], check=True, timeout=90)
             exe, helper = root / "BloodTube", root / "bin/bdlp"
             lib = next((root / "lib").glob("libmpv.so.*"))
             env["LD_LIBRARY_PATH"] = str(lib.parent)
             env["PATH"] = str(root / "bin") + os.pathsep + env["PATH"]
             curl = root / "bin/curl"
             for image in [root / "bin/BloodTube", curl]:
-                links = subprocess.check_output(["ldd", image], env=env, text=True)
+                print("Checking libraries for", image, flush=True)
+                links = subprocess.check_output(["ldd", image], env=env, text=True, timeout=20)
                 if "not found" in links:
                     raise RuntimeError(links)
-        subprocess.run([curl, "--version"], cwd=folder, env=env, check=True)
-        subprocess.run([helper, "--version"], cwd=folder, env=env, check=True)
+        print("Checking curl and bdlp", flush=True)
+        subprocess.run([curl, "--version"], cwd=folder, env=env, check=True, timeout=15)
+        subprocess.run([helper, "--version"], cwd=folder, env=env, check=True, timeout=15)
         # Release the library handle before deleting the Windows package.
-        subprocess.run([sys.executable, __file__, "--decode", lib, folder / "clip.y4m"], env=env, check=True)
+        print("Testing decoder", lib, flush=True)
+        subprocess.run([sys.executable, __file__, "--decode", lib, folder / "clip.y4m"], env=env, check=True, timeout=30)
+        print("Testing application window", flush=True)
         window(exe, folder)
 
 
