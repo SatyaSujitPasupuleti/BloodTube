@@ -11,7 +11,6 @@ trap 'rm -rf "$work"' EXIT
 for p in ${@:-videos}; do
   name=BloodTube
   if [[ $p == videos && ! -f /opt/homebrew/opt/mpv/include/mpv/render.h ]]; then echo "Install Apple Silicon Homebrew mpv with brew install mpv" >&2; exit 1; fi
-  if [[ $p == videos && ! -x .tools/bdlp ]]; then echo "Run scripts/setup-helper.sh first" >&2; exit 1; fi
   case "$p" in
     videos) package=videos ;;
     music) name=BloodMusic; package=legacy/music ;;
@@ -26,7 +25,7 @@ for p in ${@:-videos}; do
   app="$stage/$name.app"
   mkdir -p "$app/Contents/MacOS"
   (cd "$package"; blood check; blood lint; blood build -o "$app/Contents/MacOS/$name")
-  if [[ $p == videos ]]; then mkdir -p "$app/Contents/Resources"; cp .tools/bdlp "$app/Contents/Resources/bdlp"; fi
+  if [[ $p == videos ]]; then mkdir -p "$app/Contents/Resources"; cp desktop/bootstrap/helper.sh "$app/Contents/Resources/"; fi
   cat > "$app/Contents/Info.plist" <<PLIST
 <plist version="1.0"><dict>
 <key>CFBundleExecutable</key><string>$name</string>

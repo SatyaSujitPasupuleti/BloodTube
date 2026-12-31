@@ -38,10 +38,41 @@ static NSString *string(id x) {
 }
 #import "Model.h"
 #import "playback/Media.h"
+// Start setup off the UI thread. Concurrent requests share one verified path.
+static dispatch_group_t helperSetup;
+static NSURL *helperURL;
+static void BTPrepareHelper(void) {
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        helperSetup = dispatch_group_create();
+        dispatch_group_async(helperSetup, dispatch_get_global_queue(QOS_CLASS_UTILITY,0), ^{
+            NSTask *setup = [NSTask new];
+            setup.executableURL = [NSURL fileURLWithPath:@"/bin/sh"];
+            NSString *script = [NSBundle.mainBundle pathForResource:@"helper" ofType:@"sh"];
+            if (!script) return;
+            setup.arguments = @[script];
+            setup.standardOutput = [NSPipe pipe];
+            if (![setup launchAndReturnError:nil]) return;
+            NSData *output = [[setup.standardOutput fileHandleForReading] readDataToEndOfFile];
+            [setup waitUntilExit];
+            NSString *path = [[[NSString alloc] initWithData:output encoding:NSUTF8StringEncoding]
+                stringByTrimmingCharactersInSet:NSCharacterSet.newlineCharacterSet];
+            if (!setup.terminationStatus && path.isAbsolutePath) helperURL = [NSURL fileURLWithPath:path];
+            else dispatch_async(dispatch_get_main_queue(), ^{
+                NSAlert *alert = [NSAlert new];
+                alert.messageText = @"Couldn’t install the video helper";
+                alert.informativeText = @"Check your connection to GitHub and restart BloodTube to retry.";
+                [alert runModal];
+            });
+        });
+    });
+}
 static NSTask *BTLaunchExtractor(NSDictionary *request, NSError **error) {
     if (![request[@"args"] count]) return nil;
     NSTask *task = [NSTask new];
-    task.executableURL = [NSBundle.mainBundle URLForResource:@"bdlp" withExtension:nil];
+    BTPrepareHelper();
+    dispatch_group_wait(helperSetup, DISPATCH_TIME_FOREVER);
+    task.executableURL = helperURL;
     task.arguments = request[@"args"];
     task.standardInput = task.standardError = NSFileHandle.fileHandleWithNullDevice;
     task.standardOutput = [NSPipe pipe];
@@ -223,6 +254,7 @@ static BOOL BTRunHostMethod(Tube *host, NSString *scope, NSString *operation) {
     [self installInterface];
 }
 - (void)installInterface {
+    BTPrepareHelper();
     downloads = [NSMutableDictionary dictionary];
     images = [NSCache new];
     images.countLimit = [windowDefaults[@"artworkLimit"] unsignedIntegerValue];

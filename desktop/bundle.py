@@ -25,7 +25,7 @@ def bundle_mac(app):
     notices = contents / "Resources/Notices"
     notices.mkdir()
     main = contents / "MacOS/BloodTube"
-    pending = [(main, main), (contents / "Resources/bdlp", contents / "Resources/bdlp")]
+    pending = [(main, main)]
     sources = {}
     while pending:
         source, image = pending.pop()
@@ -88,18 +88,17 @@ def linux_libraries(binary):
 def portable(out):
     windows = sys.platform == "win32"
     suffix = ".exe" if windows else ""
-    helper = shutil.which("bdlp", path=str(Path(".tools").resolve()) + os.pathsep + os.environ["PATH"])
-    if not helper:
-        raise RuntimeError("bdlp is required for packaging")
     with tempfile.TemporaryDirectory() as temp:
         folder = Path(temp) / "BloodTube"
         folder.mkdir()
         binary = folder / ("BloodTube" + suffix if windows else "bin/BloodTube")
         binary.parent.mkdir(exist_ok=True)
         shutil.copy2(out / ("BloodTube" + suffix), binary)
-        resource = binary.with_name("bdlp" + suffix)
-        shutil.copy2(helper, resource)
         if windows:
+            binary.rename(folder / "BloodTubeClient.exe")
+            compiler = Path(os.environ["SystemRoot"]) / "Microsoft.NET/Framework64/v4.0.30319/csc.exe"
+            subprocess.run([compiler, "/target:winexe", "/out:" + str(binary),
+                            Path(__file__).parent / "bootstrap/Launcher.cs"], check=True)
             dll = Path(os.environ["BT_MPV_DLL"])
             shutil.copy2(dll, folder / dll.name)
             for notice in dll.parent.glob("LICENSE*"):
@@ -117,7 +116,7 @@ def portable(out):
         curl = binary.with_name("curl")
         shutil.copy2("/usr/bin/curl", curl)
         names = ["*/curl"]
-        for exe in (binary, resource, curl):
+        for exe in (binary, curl):
             for name, source in linux_libraries(exe):
                 dest = libs / name
                 if dest.exists():
@@ -133,12 +132,18 @@ def portable(out):
         for pattern in ("libmpv.so*", "libwgpu_native.so*"):
             if not any(libs.glob(pattern)):
                 raise RuntimeError(f"Missing {pattern}")
+        shutil.copy2(Path(__file__).parent / "bootstrap/helper.sh", binary.with_name("helper.sh"))
         launcher = folder / "BloodTube"
         launcher.write_text('''#!/bin/sh
 set -eu
 root=$(dirname "$(readlink -f "$0")")
 export PATH="$root/bin:$PATH"
 export LD_LIBRARY_PATH="$root/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+helper=$(/bin/sh "$root/bin/helper.sh") || {
+    echo "Unable to install the BloodTube video helper. Check your connection and restart." >&2
+    exit 1
+}
+export PATH="$(dirname "$helper"):$PATH"
 exec "$root/bin/BloodTube" "$@"
 ''')
         launcher.chmod(0o755)

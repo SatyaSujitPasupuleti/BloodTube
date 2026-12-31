@@ -45,7 +45,7 @@ def decode(library, clip):
         mpv.mpv_terminate_destroy(h)
 
 
-def window(exe, folder):
+def window(exe, folder, helper, offline=False):
     if sys.platform == "darwin":
         probe = folder / "window.swift"
         probe.write_text("""
@@ -59,7 +59,10 @@ let found = windows.contains { row in
 exit(found ? 0 : 1)
 """)
         subprocess.run(["swiftc", probe, "-o", folder / "probe"], check=True)
-    app = subprocess.Popen([str(exe)], cwd=folder)
+    env = os.environ.copy()
+    if offline:
+        env["https_proxy"] = env["HTTPS_PROXY"] = "http://127.0.0.1:1"
+    app = subprocess.Popen([str(exe)], cwd=folder, env=env)
     try:
         for _ in range(45):
             time.sleep(1)
@@ -71,12 +74,22 @@ exit(found ? 0 : 1)
                 hwnd = c.c_void_p(user.FindWindowW(None, "BloodTube"))
                 owner = c.c_ulong()
                 user.GetWindowThreadProcessId(hwnd, c.byref(owner))
-                ready = owner.value == app.pid and user.IsWindowVisible(hwnd) and not user.IsHungAppWindow(hwnd)
+                ready = False
+                if owner.value and user.IsWindowVisible(hwnd) and not user.IsHungAppWindow(hwnd):
+                    image = c.create_unicode_buffer(32768)
+                    kernel = c.windll.kernel32
+                    kernel.OpenProcess.restype = c.c_void_p
+                    handle = c.c_void_p(kernel.OpenProcess(0x1000, False, owner.value))
+                    try:
+                        if kernel.QueryFullProcessImageNameW(handle, 0, image, c.byref(c.c_ulong(len(image)))):
+                            ready = Path(image.value) == exe.with_name("BloodTubeClient.exe")
+                    finally:
+                        kernel.CloseHandle(handle)
             elif sys.platform == "darwin":
                 ready = subprocess.run([folder / "probe", str(app.pid)]).returncode == 0
             else:
                 ready = subprocess.run(["xdotool", "search", "--onlyvisible", "--name", "^BloodTube$"]).returncode == 0
-            if ready:
+            if ready and helper.is_file() and helper.stat().st_size > 7:
                 time.sleep(3)
                 if app.poll() is None:
                     print("Packaged window opened", exe)
@@ -84,7 +97,10 @@ exit(found ? 0 : 1)
         raise RuntimeError("No visible app window")
     finally:
         if app.poll() is None:
-            app.kill()
+            if sys.platform == "win32":
+                subprocess.run(["taskkill", "/F", "/T", "/PID", str(app.pid)], check=True)
+            else:
+                app.kill()
         app.wait()
 
 
@@ -103,7 +119,7 @@ def main():
             exe = contents / "MacOS/BloodTube"
             helper = contents / "Resources/bdlp"
             lib = contents / "Frameworks/libmpv.2.dylib"
-            for image in [exe, helper, *lib.parent.iterdir()]:
+            for image in [exe, *lib.parent.iterdir()]:
                 for line in subprocess.check_output(["otool", "-L", image], text=True).splitlines()[1:]:
                     ref = line.strip().split(" (compatibility")[0]
                     if ref.startswith(("/usr/lib/", "/System/Library/")):
@@ -127,14 +143,32 @@ def main():
                 links = subprocess.check_output(["ldd", image], env=env, text=True, timeout=20)
                 if "not found" in links:
                     raise RuntimeError(links)
-        print("Checking curl and bdlp", flush=True)
+        if helper.exists() or any(f.name.lower() in ("bdlp", "bdlp.exe") for f in folder.rglob("*")):
+            raise RuntimeError("Unexpected bundled helper")
+        if sys.platform == "darwin":
+            helper = Path.home() / "Library/Application Support/BloodTube/v0.4.0/bdlp"
+        elif sys.platform == "win32":
+            helper = Path(os.environ["LOCALAPPDATA"]) / "BloodTube/v0.4.0/bdlp.exe"
+        else:
+            os.environ["XDG_DATA_HOME"] = str(folder / "data")
+            helper = folder / "data/bloodtube/v0.4.0/bdlp"
+        if helper.exists():
+            raise RuntimeError("Expected a clean runner without a cached helper")
+        print("Checking curl", flush=True)
         subprocess.run([curl, "--version"], cwd=folder, env=env, check=True, timeout=15)
-        subprocess.run([helper, "--version"], cwd=folder, env=env, check=True, timeout=15)
+
         # Release the library handle before deleting the Windows package.
         print("Testing decoder", lib, flush=True)
         subprocess.run([sys.executable, __file__, "--decode", lib, folder / "clip.y4m"], env=env, check=True, timeout=30)
         print("Testing application window", flush=True)
-        window(exe, folder)
+        window(exe, folder, helper)
+        installed = helper.stat().st_mtime_ns
+        window(exe, folder, helper, offline=True)
+        if helper.stat().st_mtime_ns != installed:
+            raise RuntimeError("Valid cached helper unexpectedly replaced")
+        helper.write_bytes(b"invalid")
+        window(exe, folder, helper)
+        subprocess.run([helper, "--version"], cwd=folder, env=env, check=True, timeout=15)
 
 
 if __name__ == "__main__":

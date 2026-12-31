@@ -100,7 +100,7 @@ with tempfile.TemporaryDirectory() as tmp:
         target.parent.mkdir(parents=True)
         resources = bundle / "Contents/Resources"
         resources.mkdir()
-        shutil.copy2(root / ".tools/bdlp", resources / "bdlp")
+        shutil.copy2(root / "desktop/bootstrap/helper.sh", resources / "helper.sh")
         info = dict(CFBundleExecutable=name, CFBundleName=name, CFBundlePackageType="APPL",
                     CFBundleIdentifier="local.bloodtube.desktop.eval" if args.eval_player else "local.bloodtube.desktop",
                     CFBundleVersion="1", NSHighResolutionCapable=True, LSUIElement=args.eval_player)

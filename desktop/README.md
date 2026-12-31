@@ -4,15 +4,14 @@ The default macOS build opens a single Blood UI window with the Classic browser,
 
 ## Build the Mac app
 
-Use Blood 0.0.25, Python 3, Xcode, Apple silicon Homebrew libmpv and the bundled extractor. See the [project setup](../README.md#build). From the repository root run
+Use Blood 0.0.25, Python 3, Xcode, Apple silicon Homebrew libmpv and internet access at first launch. See the [project setup](../README.md#build). From the repository root run
 
 ```sh
-./scripts/setup-helper.sh
 python3 desktop/build.py
 open out/desktop/BloodTube.app
 ```
 
-The first build fetches the dependencies pinned in [package.lock](package.lock) and validates the lock before running frozen checks. The build also writes an ad-hoc signed archive to `out/desktop/BloodTube.zip`. The archive includes the extractor and a private copy of libmpv with its linked dependencies. The build checks the strict signature before copying to the workspace because cloud storage can attach Finder metadata.
+The first build fetches the dependencies pinned in [package.lock](package.lock) and validates the lock before running frozen checks. The build also writes an ad-hoc signed archive to `out/desktop/BloodTube.zip`. The archive includes a private copy of libmpv with its linked dependencies. The build checks the strict signature before copying to the workspace because cloud storage can attach Finder metadata.
 
 ## How it works
 
@@ -47,8 +46,10 @@ The [Actions workflow](../.github/workflows/checks.yml) builds release candidate
 | BloodTube-windows-x64.zip | BloodTube/BloodTube.exe | x64 Windows with system curl and Direct3D 12 |
 | BloodTube-linux-x64.tar.gz | Run BloodTube/BloodTube | Ubuntu 24.04 x64 or compatible glibc, desktop fonts, display server and Vulkan driver |
 
-The portable packages include the extractor and playback library. Linux also ships curl and the linked graphics and media libraries. The Linux launcher sets library and helper paths for the application process. No Blood installation is required. Source builds still need the toolchains above. To package locally use `python3 desktop/build.py --package` in a matching build environment. Windows needs `BT_MPV_DLL` set to the DLL associated with the import library.
+All three packages include the playback library. On first launch BloodTube downloads [bdlp v0.4.0](https://github.com/extoci/bdlp/releases/tag/v0.4.0) directly from its publisher over HTTPS. The launcher checks SHA-256 before installation and on each startup. Restart with network access to retry a failed installation. The executable lives under `~/Library/Application Support/BloodTube/v0.4.0` on Mac, `%LOCALAPPDATA%/BloodTube/v0.4.0` on Windows or `$XDG_DATA_HOME/bloodtube/v0.4.0` on Linux (default data directory `~/.local/share`).
 
-The clean install jobs use new hosted runners. Linux runs inside a fresh Ubuntu container with Xvfb and software Vulkan. Tests check helper startup, a local video through the bundled decoder and a visible application window. They do not verify live YouTube access, hardware acceleration, physical audio output or OS download warnings.
+Linux also ships curl and the linked graphics and media libraries. The Linux launcher sets library and helper paths for the application process. No Blood installation is required. Source builds still need the toolchains above. To package locally use `python3 desktop/build.py --package` in a matching build environment. Windows needs `BT_MPV_DLL` set to the DLL associated with the import library.
+
+The clean install jobs use new hosted runners. Linux runs inside a fresh Ubuntu container with Xvfb and software Vulkan. Tests check first launch, cache reuse, repair of a corrupted helper, a local video through the bundled decoder and a visible application window. They do not verify live YouTube access, hardware acceleration, physical audio output or OS download warnings.
 
 The source-only tag `v0.1.0` skips package automation. Pushing another version tag such as `v1.0.0` runs the same checks and then publishes the exact archives with SHA256SUMS to GitHub Releases. Ordinary commits do not create releases. The macOS app is ad-hoc signed, without Apple notarization. Windows binaries have no project signing certificate. Review upstream redistribution terms, including bdlp and the linked media libraries, before external distribution.
