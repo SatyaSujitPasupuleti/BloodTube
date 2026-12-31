@@ -1,0 +1,51 @@
+namespace tubedesktop
+
+// The runner owns the NSWindow, application delegate and event pump. Mount
+// AppKit views only after the window exists. The adapter handles initial
+// presentation so evaluation can place the window before it becomes visible.
+@derive(Copy)
+struct Session {
+    mounted: bool = false
+    pulse: bool = false
+    phase: u64 = 0
+}
+@derive(Copy)
+enum Event { Tick }
+
+pub fn main() -> u8 {
+    provide { ui.WindowHost, videos.Desktop } {
+        let model = tubecore.browser(true)
+        let runner = ui.app.Runner.open<ui.app.Main, Event>()
+        defer runner.close()
+        let state = Session {}
+        loop {
+            if !state.mounted { runner.wake_now() }
+            let running = runner.next(mut state, { session, mut shell =>
+                shell.window_with(ui.app.MAIN, model.window.title, ui.app.WindowSpec {
+                    kind: .Standard {
+                        initial_size: ui.app.Size.new(model.window.width.to_f32(), model.window.height.to_f32())
+                        min: .Some(ui.app.Size.new(model.window.minimumWidth.to_f32(), model.window.minimumHeight.to_f32()))
+                        visible: false
+                    }
+                    capacity: 64
+                })
+                if session.mounted { shell.every("media", std.time.millis(model.window.pulseMS), .Tick) }
+            }, { _, _, mut _view => {} },
+               { mut s, move _event, mut _cmds => s.pulse = true })
+            if !running { break }
+            if !state.mounted && runner.is_open(ui.app.MAIN) {
+                if !videos.mount(model) { return 2 }
+                state.mounted = true
+                runner.wake_now()
+            }
+            if state.mounted && !runner.is_open(ui.app.MAIN) { break }
+            if state.pulse {
+                state.pulse = false
+                state.phase = (state.phase + 1) % model.window.controlsEvery
+                videos.Desktop.update(state.phase == 0)
+            }
+        }
+        if state.mounted { videos.Desktop.unmount() }
+        0
+    }
+}

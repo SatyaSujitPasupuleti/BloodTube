@@ -1,0 +1,71 @@
+namespace tubedesktop
+
+// Keep a snapshot of the station so a new search can never alter what's on air.
+struct Station {
+    videos: Vec<Video> = []
+    order: Vec<u64> = []
+    slot: u64 = 0
+    failures: i64 = 0
+    seed: u64 = 1
+    active: bool = false
+}
+
+fn shuffled_ids(mut seed: u64, move ids: Vec<str>, last: str) -> Vec<u64> {
+    let plan = tubecore.cached_rotation(tubecore.CachedDeck { ids, last: last.clone() })
+    tubecore.shuffle_rotation(mut seed,move plan)
+}
+
+priv fn shuffle(mut station: Station, previous: u64) {
+    let ids: Vec<str> = []
+    for item in station.videos { ids.push(item.id.clone()) }
+    let last = ids.get(previous) ?? ""
+    station.order = shuffled_ids(mut station.seed,move ids,last)
+    station.slot = 0
+}
+
+fn tune(mut s: State, seed: u64) {
+    let station = Station { seed: seed % 2147483646 + 1 }
+    let rows = visible_rows(s)
+    for row in rows {
+        let duplicate = false
+        for item in station.videos { if item.id == row.id { duplicate = true } }
+        if !duplicate {
+            station.videos.push(row.clone())
+        }
+    }
+    if station.videos.is_empty() { return }
+    if s.tv.state.active { receiver_event(mut s,"end",0) }
+    shuffle(mut station, station.videos.len())
+    station.active = true
+    s.station = move station
+    play_slot(mut s)
+}
+
+fn play_slot(mut s: State) {
+    let index = s.station.order[s.station.slot]
+    let video = s.station.videos[index]
+    s.watching = .Some(video.clone())
+    s.resume = 0
+    s.command = .Some(.Load(video.id.clone()))
+    s.status = "Live TV · ${video.title}"
+}
+
+fn advance_station(mut s: State, failed: bool) {
+    if !s.station.active { return }
+    if s.tv.state.active {
+        receiver_event(mut s,"advance",if failed { 1 } else { 0 })
+        return
+    }
+    let count = s.station.order.len()
+    let failures = tubecore.station_failures(s.station.failures, failed, count.to_i64())
+    if failures < 0 {
+        s.status = "No playable videos in this station"
+        s.station.active = false
+        return
+    }
+    s.station.failures = failures
+    let last = s.station.order[s.station.slot]
+    s.station.slot += 1
+    if s.station.slot == count { shuffle(mut s.station, last) }
+    play_slot(mut s)
+}

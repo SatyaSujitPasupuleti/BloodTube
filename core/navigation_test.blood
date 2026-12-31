@@ -1,0 +1,66 @@
+namespace tubecore
+
+test "browse keeps history under favorites and searches separate from uploads" {
+    let r = BrowseRequest { tab: 2, limit: 16, queries: ["Art","Space"], search: "Cats", channel: "channel" }
+    assert browse(r).selected == 1 && browse(r).library == "History"
+    r.tab = 3
+    assert browse(r).inputs[0].extract.args[6] == "ytsearch16:Cats"
+    r.tab = 4
+    assert browse(r).inputs[0].extract.args[6] == "channel"
+    r.tab = 5
+    assert browse(r).inputs[1].extract.args[6] == "ytsearch16:Space"
+    r.tab = 7
+    assert browse(r).inputs.is_empty()
+}
+
+test "late callbacks never replace a new section or a previous hero" {
+    assert complete(0,1,2,1,false) is .Ignore
+    assert complete(0,2,2,3,false) is .First
+    assert complete(0,2,2,3,true) is .Results
+    assert complete(5,2,2,0,false) is .EmptyGuide
+    assert complete(3,2,2,0,false) is .Empty
+    assert snapshot(0,1,true,true).pin
+    assert snapshot(3,3,false,false).reload
+    assert !snapshot(5,0,true,true).save
+}
+
+test "extractor treats user text as one argument and limits channel listings" {
+    let search = extractor_args("--untrusted", true)
+    assert search[5] == "--" && search[6] == "--untrusted"
+    assert extractor_args("video",false)[4] == "--no-playlist"
+    let channel = extractor_args("https://www.youtube.com/channel/UC123",false)
+    assert channel[6] == "1:16" && channel[7] == "--"
+}
+
+test "search distinguishes trusted watch and Shorts URLs from ordinary text" {
+    let input = SearchInput { text: "  Cats ", host: "m.youtube.com", path: "/watch",
+        video: "aqz-KE-bpKQ", last: "00000000001", section: 3, history: true }
+    assert submit(input,false).play == input.video
+    input.path = "/shorts/00000000001"
+    assert submit(input,false).play == input.last
+    input.host = "notyoutube.com"
+    assert submit(input,false).play.is_empty() && submit(input,false).text == "Cats"
+    input.text = "  "
+    assert submit(input,true).focus && submit(input,false).back
+}
+
+test "history snapshots retain search and scroll while expiring old pages" {
+    let visit = Visit { tab: 3, target: 4, populated: true, query: "Space", creator: "",
+                        url: "", message: "", offset: 121.5, depth: 12 }
+    let state = page_state(visit,true)
+    assert state.search == "Space" && state.offset == 121.5 && state.evict
+    visit.tab = 0
+    assert page_state(visit,true).search.is_empty() && page_state(visit,true).plan.pin
+    assert !page_state(visit,false).plan.pin && page_state(visit,false).plan.reload
+}
+
+test "browser projection waits for a usable width and keeps special sections separate" {
+    assert browser_view(5,499.0,0).content is .Wait
+    assert browser_view(-1,940.0,0).content is .Wait
+    assert browser_view(8,940.0,0).content is .Wait
+    let guide = browser_view(5,500.0,1)
+    assert guide.content is .Guide && guide.back && guide.selected == 5
+    assert browser_view(7,940.0,0).content is .Receiver
+    let results = browser_view(3,940.0,0)
+    assert results.content is .Shelves && !results.back && results.selected == 3
+}

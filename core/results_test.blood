@@ -1,0 +1,29 @@
+namespace tubecore
+
+test "extractor accepts valid result lines without changing nested fields" {
+    let rows = extractor_results(std.bytes.of_str("warning\n{}\n{\"id\":\"00000000001\",\"a\":[1.30]}\r\nnull\n{\"id\":\"00000000002\"}"))
+    let result = std.json.Value.parse(rows)?
+    assert result.len() == 2 && rows.contains("1.30")
+}
+
+test "guide and uploads project the creator and preserve arbitrary metadata" {
+    let input = std.bytes.of_str("{\"pick\":{\"channel_id\":\"UC1\",\"channel\":\"Creator\",\"id\":\"00000000001\"},\"uploads\":[{\"id\":\"00000000002\",\"channel\":\"Old\",\"channel_id\":\"UC1\",\"nested\":[true]}]}")
+    assert upload_results(input,false) == "[{\"channel\":\"Creator\",\"channel_id\":\"UC1\",\"id\":\"00000000002\",\"nested\":[true]}]"
+    let guide = std.json.Value.parse(upload_results(input,true))?
+    assert guide.len() == 2
+}
+
+test "watch replies skip unrelated rows and reject mismatched or missing media" {
+    let lines = std.bytes.of_str("{\"id\":\"00000000001\"}\n{\"id\":\"00000000002\",\"nested\":[1.20]}")
+    let reply = extractor_reply(lines,"00000000002",false,true)
+    assert reply.contains("1.20") && !reply.contains("00000000001")
+    assert !extractor_reply(lines,"00000000003",false,true).contains("\"video\"")
+    assert extractor_reply(lines,"00000000002",false,false).contains("unavailable")
+    assert watch_request("00000000002").expected == "00000000002"
+}
+
+test "guide creator pairs stay aligned with accepted rows" {
+    let lines = std.bytes.of_str("{\"id\":\"00000000001\",\"channel\":\"One\"}\nwarning\n{\"id\":\"bad\"}\n{\"id\":\"00000000002\",\"channel_id\":\"Two\"}")
+    assert extractor_reply(lines,"",true,true).contains("[[\"One\",\"\"],[\"\",\"Two\"]]")
+    assert extractor_reply(lines,"",false,true).contains("\"creators\":[]")
+}

@@ -1,0 +1,60 @@
+namespace tubecore
+
+test "receiver drawing preserves screen aperture and relocates the tuner on resize" {
+    let plan: [f64; 210] = [0.0; 210]
+    assert receiver(1200.0,720.0,mut plan) == 21
+    assert plan[71] == 28.0 && plan[73] == 960.0 && plan[74] == 662.0
+    assert plan[81] == 1016.0
+    assert receiver(960.0,550.0,mut plan) == 21 && plan[81] == 776.0
+    assert signal(960.0,550.0,5,mut plan) == 10
+    assert receiver_key(80.0,40.0,1,true,false,0.0,mut plan) == 5
+    assert plan[2] == 3.5 && plan[42] == 20.5
+}
+
+test "receiver feedback finishes immediately under reduced motion" {
+    assert receiver_motion(.Signal,0.0) == 1.0 && receiver_motion(.Signal,1.0) == 5.0
+    assert receiver_motion(.Afterglow,1.0) == 0.0
+    assert receiver_motion(.Press,0.32) > 0.99 && receiver_motion(.Press,1.0) == 0.0
+}
+
+test "receiver timing honors motion changes mid animation" {
+    let value = [0.0f64]
+    assert !receiver_frame(.Signal,0.11,false,mut value) && value[0] == 4.0
+    assert receiver_frame(.Afterglow,0.11,false,mut value) && value[0] == 0.0
+    assert receiver_frame(.Press,0.02,true,mut value) && value[0] == 0.0
+    assert receiver_frame(.Signal,0.16,false,mut value) && value[0] == 5.0
+}
+
+test "LCD retains the last digits during a fade and paints the glass above both" {
+    let first = dial(0,1)
+    assert first.digits == "CH 01" && !first.animate
+    let next = dial(1,12)
+    assert next.animate && next.previous == first.digits && next.digits == "CH 12"
+    assert !dial(12,12).animate && !dial(12,12).changed && next.changed
+    let plan = [0.0f64; 230]
+    assert receiver_face(1200.0,720.0,0.25,mut plan) == 23
+    assert plan[110] == 20.0 && plan[117] == 0.25 && plan[118] == 2.0
+    assert plan[121] == 1047.0 && plan[128] == 1.0 && plan[140] == 7.0
+    assert receiver_face(960.0,550.0,0.0,mut plan) == 22
+    assert plan[111] == 807.0 && plan[118] == 1.0 && plan[130] == 7.0
+}
+
+test "speaker stagger survives a partial row at a batch boundary" {
+    let mesh: [f64;10] = [9.0,10.0,20.0,3.0,10.0,3.5,2.0,0.5,6.0,5.0]
+    let out = [0.0f64;20]
+    assert texture_batch(mesh,0,mut out) == 4
+    assert out[4] == 10.0 && out[16] == 13.0 && out[17] == 25.0
+    assert texture_batch(mesh,4,mut out) == 2
+    assert out[4] == 19.0 && out[8] == 25.0
+    assert texture_batch(mesh,6,mut out) == 0
+    assert out[1] == 1.0 && out[3] == 0.5
+}
+
+test "scanlines stop at the absolute bottom and reject zero step" {
+    let lines: [f64;10] = [8.0,2.0,8.0,120.0,14.0,1.0,2.0,0.3,2.0,0.0]
+    let out = [0.0f64;20]
+    assert texture_batch(lines,0,mut out) == 3
+    assert out[12] == 2.0 && out[13] == 12.0 && out[14] == 120.0
+    lines[8] = 0.0
+    assert texture_batch(lines,0,mut out) == 0
+}

@@ -1,0 +1,59 @@
+
+test "queue boundaries" {
+    assert tubecore.advance(0, 0, 1) == -1
+    assert tubecore.advance(0, 3, -1) == -1
+    assert tubecore.advance(1, 3, 1) == 2
+    assert tubecore.advance(2, 3, 1) == -1
+}
+
+test "native media selection" {
+    assert tubecore.score(1080, 1, false) == -1
+    assert tubecore.score(720, 2, true) > tubecore.score(360, 1, true)
+    assert tubecore.score(0, 2, true) == -1
+    assert tubecore.score(2161, 1, true) == -1
+}
+
+priv extern service CatalogFixtures {
+    fn pip() = "bt_test_PiP"
+    fn guide() = "bt_test_Guide"
+    fn details() = "bt_test_VideoDetails"
+}
+
+test "guide selection and duration through native adapter" {
+    provide { CatalogFixtures } { CatalogFixtures.guide() }
+}
+
+test "video details and comments through native adapter" {
+    provide { CatalogFixtures } { CatalogFixtures.details() }
+}
+
+test "native PiP preserves every edge with padded rows" {
+    provide { CatalogFixtures } { CatalogFixtures.pip() }
+}
+
+test "AppKit bindings cover generated actions and reject arbitrary selector strings" {
+    let controls = tubecore.desktop_controls()
+    for field in controls.fields {
+        if !field.event.is_empty() { assert !selector_name(field.event).is_empty() }
+    }
+    for menu in controls.menus {
+        for item in menu.items { assert !selector_name(item.action).is_empty() }
+    }
+    for item in controls.receiver { assert !selector_name(item.action).is_empty() }
+    for item in controls.player.floating { assert !selector_name(item.action).is_empty() }
+    for item in tubecore.tile_links(false) { assert !selector_name(item.event).is_empty() }
+    let guide = tubecore.GuideState { row: 0, column: 0, capacity: 2, topics: "News", stations: [] }
+    assert selector_name(tubecore.listings(guide,false).actions[0].event) == "navigate:"
+    guide.stations.push(tubecore.ChannelRow { channel: "One", titles: ["Clip"], topic: "News", tuning: false })
+    let view = tubecore.listings(guide,false)
+    assert selector_name(view.actions[0].event) == "feature:"
+    for item in view.actions { assert !selector_name(item.event).is_empty() }
+    for item in view.cells {
+        if item.enabled { assert !selector_name(item.action).is_empty() }
+    }
+    let inspector = tubecore.inspector(tubecore.InspectorData {},false)
+    for item in inspector.buttons { assert !selector_name(item.event).is_empty() }
+    assert selector_name(inspector.buttons[2].event) == "retryComments:"
+    assert selector_name("play") == "togglePlayback:"
+    assert selector_name("terminate:").is_empty() && selector_name("").is_empty()
+}

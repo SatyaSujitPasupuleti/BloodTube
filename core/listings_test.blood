@@ -1,0 +1,65 @@
+namespace tubecore
+
+test "guide pages bind cells to the winning station and reserve empty columns" {
+    let state = GuideState { stations: [], row: 0, column: 0, capacity: 2, topics: "Games" }
+    assert !listings(state,true).retry && listings(state,false).retry
+    assert listings(state,true).actions.is_empty()
+    assert listings(state,false).actions[0].action == "retry"
+    state.creator = "One"
+    state.stats = "12 views"
+    state.saved = true
+    let channel = ChannelRow { channel: "One", titles: ["Clip"], topic: "Games", tuning: true }
+    state.stations = [channel.clone(),channel.clone(),channel]
+    let first = listings(state,false)
+    assert first.labels[0].text == "One   •   12 views"
+    assert first.actions[1].title == "✓  In My List"
+    assert !first.actions[2].enabled && first.actions[3].enabled
+    assert first.next && !first.previous && first.cells.len() == 8
+    assert first.cells[1].selected && first.cells[2].title == "Tuning…"
+    assert first.cells[1].accessibility == "One, TOPIC PICK, Clip"
+    state.row = 2
+    let last = listings(state,false)
+    assert last.range == "CH   103 – 103" && last.cells[0].frame == 20 && last.cells[1].tag == 6
+    assert !last.next && last.previous
+}
+
+test "preview typography follows the selected program without enabling missing slots" {
+    let state = GuideState { row: 0, column: 1, capacity: 3, topics: "Art", titleSize: 27.5,
+        stations: [ChannelRow { channel: "Studio", titles: ["Painting","Printing"], topic: "Art", tuning: false }] }
+    let view = listings(state,false)
+    assert view.clock[0].font == "digits" && view.preview[0].uppercase
+    assert view.preview[1].text == "Printing" && view.preview[1].lines == 2 && view.preview[1].pointSize == 27.5
+    assert view.cells[0].action == "channel" && view.cells[2].action == "choose"
+    assert view.cells[3].action.is_empty()
+}
+
+test "guide preview maps a saved video to the correct handle and rejects a stale column" {
+    let video = GuideProgram { title: "Launch", channel: "Orbit", creator: "channel", id: "clip", stats: "42 views" }
+    let input = GuidePage { programs: [[video.clone(),video.clone()],[video]], pending: ["channel"],
+        topics: ["Space","Art"], shelves: ["Space","Art"], finished: [true,false], row: 1,
+        column: 0, capacity: 2, titleSize: 18.0 }
+    let view = guide_page(input,["clip"])
+    assert view.queue.len() == 3 && view.queue[2].group == 1 && view.queue[2].row == 0
+    assert view.cells[4].creator == "channel" && view.cells[5].creator.is_empty()
+    assert view.previewIndex == 2 && view.previewLabel == "Play Launch"
+    assert view.cover.len() == 1 && view.cover[0].row == 1 && view.cover[0].frame == 4
+    assert view.cover[0].preview && view.cover[0].artwork && view.cover[0].action == "preview"
+    assert !view.cells[4].artwork && view.cells[5].artwork && !view.cells[6].artwork
+    assert view.actions[1].title == "✓  In My List" && view.cells[6].title == "Tuning…"
+    input.column = 2
+    let stale = guide_page(input,[])
+    assert stale.previewIndex == -1 && !stale.actions[0].enabled && !stale.actions[1].enabled
+    assert stale.cover.is_empty()
+    input.programs = []
+    assert guide_page(input,[]).help == "Space   ·   Art"
+}
+
+test "guide typography supplies final point sizes and explicit native weight slots" {
+    let state = GuideState { row: 0, column: 0, capacity: 1, topics: "Art", titleSize: 0.0,
+        stations: [ChannelRow { channel: "Studio", titles: ["Drawing"], topic: "Art", tuning: false }] }
+    let view = listings(state,false)
+    assert view.clock[0].weight == 2 && view.clock[0].pointSize == 14.0
+    assert view.preview[0].weight == 3 && view.preview[0].tracking == 1.5
+    assert view.preview[1].pointSize == 20.0 && view.preview[1].weight == 3
+    assert view.actions[2].weight == 1 && view.labels[0].weight == 0
+}

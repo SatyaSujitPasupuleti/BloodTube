@@ -1,0 +1,130 @@
+namespace tubecore
+
+test "subscription access requires a configured client and both user grants" {
+    let state = AccountState { configured: false, signedIn: false, connected: false }
+    assert account_menu(state).actions[0] == "import"
+    state.configured = true
+    assert account_menu(state).actions[0] == "login"
+    state.signedIn = true
+    assert account_menu(state).actions[0] == "connect"
+    state.connected = true
+    assert account_menu(state).actions[0] == "subscriptions"
+    assert account_menu(state).actions[2] == "logout"
+}
+
+test "subscription pages skip malformed channels and expose pagination" {
+    let page = subscriptions(std.bytes.of_str("{\"nextPageToken\":\"more\",\"items\":[null,{\"snippet\":{\"resourceId\":{\"channelId\":\"UCbad\"}}},{\"snippet\":{\"title\":\"News\",\"resourceId\":{\"channelId\":\"UCSMOQeBJ2RAnuFungnQOxLg\"}}}]}"))
+    assert page.channels.len() == 1 && page.channels[0].title == "News"
+    assert page.actions[2] == "next" && page.actions.len() == page.buttons.len()
+    assert page.more == "more" && page.buttons.len() == 3
+    assert subscriptions(std.bytes.of_str("{}")).buttons.len() == 2
+}
+
+test "browser cancellation and failed requests stop account progression" {
+    let callback = AccountEvent { event: "callback" }
+    assert account_step(callback).action == "error"
+    callback.received = true
+    callback.denied = true
+    assert account_step(callback).action == "error"
+    callback.denied = false
+    assert account_step(callback).action == "exchange"
+    assert account_step(AccountEvent { event: "response", status: 200 }).action == "decode"
+    assert account_step(AccountEvent { event: "response", status: 403 }).action == "error"
+    assert account_step(AccountEvent { event: "response" }).action == "error"
+    assert account_step(AccountEvent { event: "unknown" }).action == "error"
+}
+
+test "subscription access requires credentials, consent and a verified matching identity" {
+    let e = AccountEvent { event: "credentials", youtube: true }
+    assert account_step(e).action == "error"
+    e.received = true
+    assert account_step(e).action == "error"
+    e.granted = true
+    assert account_step(e).action == "profile"
+    e.event = "identity"
+    assert account_step(e).action == "error"
+    e.verified = true
+    assert account_step(e).action == "error"
+    e.matches = true
+    assert account_step(e).action == "channels"
+    e.youtube = false
+    assert account_step(e).action == "menu"
+}
+
+test "sign-in requests read-only subscriptions only on explicit connection" {
+    let policy = account_policy()
+    assert policy.login.scope == "openid email"
+    assert policy.connect.scope == "openid email https://www.googleapis.com/auth/youtube.readonly"
+    assert policy.connect.code_challenge_method == "S256" && policy.query.mine == "true"
+    let e = AccountEvent { event: "credentials", received: true, youtube: true, explicitScope: true, granted: true }
+    assert account_step(e).action == "error"
+    e.scopes = "openid https://www.googleapis.com/auth/youtube.readonly.extra"
+    assert account_step(e).action == "error"
+    e.scopes = policy.connect.scope
+    assert account_step(e).action == "profile"
+}
+
+test "desktop clients need both the expected suffix and a secret" {
+    let e = AccountEvent { event: "client" }
+    assert account_step(e).action == "reject"
+    e.clientSuffixMatches = true
+    assert account_step(e).action == "reject"
+    e.hasSecret = true
+    assert account_step(e).action == "accept"
+}
+
+test "token replacement needs a usable refresh token and the same verified account" {
+    let e = AccountEvent { event: "tokens", access: true, youtube: true }
+    assert account_step(e).action == "error"
+    e.storedRefresh = true
+    assert account_step(e).action == "profile" && account_step(e).keepRefresh
+    e.refresh = true
+    assert !account_step(e).keepRefresh && account_step(e).action == "profile"
+    e.explicitScope = true
+    assert account_step(e).action == "error"
+    e.event = "profile"
+    e.verified = true
+    e.email = true
+    assert account_step(e).action == "error"
+    e.subject = true
+    assert account_step(e).action == "channels"
+    e.storedSubject = true
+    assert account_step(e).action == "error"
+    e.matches = true
+    assert account_step(e).action == "channels"
+}
+
+test "loopback redirects require a unique matching state and an authorization result" {
+    let event = AccountEvent { event: "redirect", method: "GET", path: "/", matches: true,
+        names: ["state","code","scope"], hasCode: true }
+    assert account_step(event).action == "accept"
+    event.names.push("scope")
+    assert account_step(event).action == "reject"
+    event.names = ["state","code"]
+    event.hasCode = false
+    assert account_step(event).action == "reject"
+    event.names = ["state","error"]
+    assert account_step(event).action == "accept"
+    event.matches = false
+    assert account_step(event).action == "reject"
+    event.matches = true
+    event.path = "/other"
+    assert account_step(event).action == "reject"
+    event.path = "/"
+    event.method = "POST"
+    assert account_step(event).action == "reject"
+}
+
+test "redirect policy requires a local origin form without a fragment" {
+    let e = AccountEvent { event: "redirect", method: "GET", path: "/", matches: true,
+                           names: ["state","code"], hasCode: true }
+    assert account_step(e).action == "accept"
+    e.hasScheme = true
+    assert account_step(e).action == "reject"
+    e.hasScheme = false
+    e.hasHost = true
+    assert account_step(e).action == "reject"
+    e.hasHost = false
+    e.hasFragment = true
+    assert account_step(e).action == "reject"
+}

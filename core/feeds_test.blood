@@ -1,0 +1,131 @@
+namespace tubecore
+
+test "custom feeds retain spelling and preset queries" {
+    let plan = feeds(["Science"], " science, 東京, Art , art,,", false)
+    assert plan.names.len() == 3 && plan.names[1] == "東京"
+    assert plan.queries[0] == "science explained" && plan.queries[2] == "Art"
+    assert plan.status == "3 of 6 selected" && plan.valid
+    assert !feeds([], "", false).valid
+    assert feeds([], "", true).names.len() == 6
+    assert feeds([], "1,2,3,4,5,6,7", false).status == "Remove 1 to continue"
+}
+
+test "shelf plans preserve the winning source, loading rows and history" {
+    let request = ShelfRequest {
+        ids: [["a","b","later"],["a","c"],[]], titles: ["One","Two","Three"],
+        depth: 2, section: 0, channel: "", terms: "test", caption: "History"
+    }
+    let rows = shelves(request,true)
+    assert rows.len() == 3 && rows[0].index == -1
+    assert rows[0].items.len() == 3 && rows[0].items[2].group == 1
+    assert rows[1].items[0].row == 2 && rows[2].title == "Three"
+    assert shelves(request,false).len() == 4
+    request.section = 3
+    assert shelves(request,true)[0].title == "Results for “test”"
+    request.section = 2
+    assert shelves(request,true)[0].items.len() == 3
+}
+
+test "onboarding and editing keep the original preset order and custom topics" {
+    let panel = topic_panel(["Science","Art","Woodworking"],true)
+    assert panel.custom == "Art, Woodworking" && panel.buttons[4].selected
+    assert panel.defaults.len() == 3 && panel.defaults[2] == "Beyond Earth"
+    assert topic_panel([],false).actions[0].title == "Use defaults"
+    assert feed_dialog("edit",["Art","Books"]).text == "Art, Books"
+    assert feed_dialog("add",["Art"]).text.is_empty()
+}
+
+test "shelf layout reserves empty rows and respects viewport and subscription visibility" {
+    let page = PageInput {
+        sources: [[],[RowSource { id: "a", title: "Clip", channel: "News", channelID: "UC1" }]]
+        saved: ["a"], followed: ["UC1"]
+        request: ShelfRequest { titles: ["A","B"], depth: 0, section: 0,
+                                channel: "", terms: "", caption: "" },
+        finished: [false,true], message: "Empty", width: 600.0, height: 200.0
+    }
+    let view = shelf_page(page,false)
+    assert view.groups[0].message == "Loading…" && view.groups[1].header[1] == 130.0
+    assert view.bounds[3] == 292.0
+    page.finished[0] = true
+    assert shelf_page(page,false).groups[0].message == "No results available"
+    page.request.section = 4
+    page.height = 640.0
+    let channel = shelf_page(page,false)
+    assert channel.groups[1].subscription && !channel.groups[0].subscription
+    assert channel.bounds[3] == 640.0
+    assert channel.groups[0].subscriptionTarget.is_empty()
+    assert channel.groups[1].subscriptionTarget[0].group == 1 && channel.groups[1].subscriptionTarget[0].row == 0
+    assert channel.groups[1].subscriptionTitle == "Unsubscribe"
+    let tile = channel.groups[1].items[0]
+    assert tile.favorite && tile.label == "Clip" && tile.author == "News"
+    assert tile.frame[2] == 600.0 && tile.frame[3] == 132.0
+    page.request.section = 6
+    let creators = shelf_page(page,false)
+    assert creators.creator && creators.links.len() == 1 && creators.groups[1].items[0].label == "News"
+}
+
+test "feed sheets distinguish cancellation, defaults, edits and duplicate additions" {
+    let edit = FeedEdit { mode: "first", stored: ["Art"], selected: [], text: "", editing: false }
+    assert finish_feeds(edit,false).names.len() == 6
+    edit.mode = "add"
+    edit.text = "art"
+    assert !finish_feeds(edit,true).save
+    edit.text = "Science, Space"
+    let add = finish_feeds(edit,true)
+    assert add.slot == 1 && add.names[1] == "Science" && add.names.len() == 3
+    edit.mode = "topics"
+    assert finish_feeds(edit,false).names.len() == 3
+    edit.editing = true
+    assert !finish_feeds(edit,false).save
+    edit.text = ""
+    assert !finish_feeds(edit,true).close
+    edit.text = "A,B,C,D,E,F,G"
+    assert !finish_feeds(edit,true).close
+}
+
+test "shelves normalize missing creator fields and match both library identities" {
+    let layout = "{\"request\":{\"titles\":[],\"depth\":16,\"section\":4,\"channel\":\"News\",\"terms\":\"\",\"caption\":\"Channel\"},\"finished\":[true],\"message\":\"\",\"width\":900,\"height\":600}"
+    let raw = "{\"layout\":$layout,\"rows\":[[{\"id\":\"a\",\"channel_id\":\"news\",\"channel\":null,\"title\":\"Clip\"}]],\"saved\":[{\"id\":\"a\"}],\"followed\":[{\"channel_id\":\"news\"}]}"
+    let page = std.json.decode<ShelfPage>(page_document(std.bytes.of_str(raw),false))?
+    assert page.groups.len() == 1 && page.groups[0].subscriptionTitle == "Unsubscribe"
+    let tile = page.groups[0].items[0]
+    assert tile.favorite && tile.author == "View channel" && tile.label == "Clip"
+}
+
+test "guide and shelf metadata preserve slots, localized counts and live duration" {
+    let rows = r#"[[{"duration":"3671","viewValue":1,"viewText":"1"},null,{"live_status":"is_live","viewValue":1200,"viewText":"1,200"}],[]]"#
+    let data = display_rows(std.json.Value.parse_bytes(std.bytes.of_str(rows))?)
+    assert data.len() == 2 && data[1].is_empty() && data[0].len() == 3
+    assert data[0][0].stats == "1 view" && data[0][0].runtime == "1:01:11"
+    assert data[0][1].stats.is_empty() && data[0][1].runtime.is_empty()
+    assert data[0][2].stats == "1,200 views" && data[0][2].runtime == "LIVE"
+}
+
+test "mix order, repeated handles and loading placeholders bind stable queue positions" {
+    let a = RowSource { id: "a", title: "First", channel: "A", channelID: "UC1" }
+    let b = RowSource { id: "b", title: "Second", channel: "B", channelID: "UC2" }
+    let page = PageInput {
+        sources: [[a.clone(),b.clone()],[],[a,b]]
+        request: ShelfRequest { titles: ["A","Empty","B"], depth: 1, section: 0,
+                                channel: "", terms: "", caption: "" }
+        finished: [true,false,true], message: "", width: 900.0, height: 600.0
+    }
+    let view = shelf_page(page,true)
+    assert view.queue.len() == 3 && view.groups.len() == 4
+    assert view.groups[0].items[0].queueIndex == 0 && view.queue[0].group == 0
+    assert view.groups[1].items[0].queueIndex == 1 && view.queue[1].row == 1
+    assert view.groups[2].placeholder && view.groups[2].items.is_empty()
+    assert view.groups[3].items[0].queueIndex == 2 && view.queue[2].group == 2
+    assert view.queue[2].row == 1
+}
+
+test "search and shelves project the same extractor metadata" {
+    let line = r#"{"id":"abcdefghijk","channel":"Orbit","duration":121,"view_count":1}"#
+    let video = search_video(line) ?? RowSource { id: "", title: "", channel: "", channelID: "" }
+    assert video.title == "Untitled" && video.channel == "Orbit"
+    assert video.runtime == "2:01" && video.stats == "1 view"
+    assert search_video("diagnostic") is .None
+    assert search_video(r#"{"id":"bad"}"#) is .None
+    let rows = display_rows(std.json.Value.parse(r#"[[{"view_count":1234,"viewText":"1 234"},{"view_count":null}]]"#) ?? std.json.Value.Null)
+    assert rows[0][0].stats == "1 234 views" && rows[0][1].stats.is_empty()
+}

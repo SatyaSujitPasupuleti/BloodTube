@@ -1,0 +1,381 @@
+namespace tubecore
+
+// Each command is ten scalars: operation, rect, radius or font size, and
+// four paint arguments. Negative colors select system shades. Labels
+// refer to platform strings, so a redraw never marshals UTF-8.
+priv fn paint(mut out: [f64], n: u64, op: f64, x: f64, y: f64, w: f64, h: f64,
+              size: f64, a: f64, b: f64, c: f64, d: f64) {
+    let i = n * 10
+    out[i] = op
+    out[i+1] = x
+    out[i+2] = y
+    out[i+3] = w
+    out[i+4] = h
+    out[i+5] = size
+    out[i+6] = a
+    out[i+7] = b
+    out[i+8] = c
+    out[i+9] = d
+}
+
+priv fn blue_bar(mut out: [f64], w: f64, h: f64, slot: u64) {
+    gloss(mut out,slot,0.0,0.0,w,h,0.0,0xb7c6d8,0x8da4c0,0x809ab9,0x637f9f)
+}
+
+pub fn chrome(w: f64, h: f64, kind: u64, mut out: [f64]) -> u64 {
+    if out.len() < 100 { return 0 }
+    if kind == 5 {
+        // Inspector header ends at the first row of scrollable text.
+        gradient(mut out,0,0.0,0.0,w,134.0,0.0,gray(21.5),gray(12.5))
+        fill(mut out,1,0.0,0.0,1.0,h,0.0,gray(3.0),1.0)
+        fill(mut out,2,1.0,0.0,1.0,h,0.0,-1.0,0.14)
+        fill(mut out,3,0.0,133.0,w,1.0,0.0,gray(3.5),1.0)
+        return 4
+    }
+    if kind == 4 {
+        gradient(mut out,0,0.0,0.0,w,h,0.0,rgb(0xb3c0cc),rgb(0x889bab))
+        label(mut out,1,20.0,4.0,w-180.0,23.0,15.0,-2.0,0.42,false)
+        label(mut out,2,20.0,5.0,w-180.0,23.0,15.0,-1.0,1.0,false)
+        return 3
+    }
+    if kind == 0 {
+        blue_bar(mut out,w,h,0)
+        fill(mut out,1,0.0,0.0,w,1.0,0.0,-1.0,0.55)
+        fill(mut out,2,0.0,59.0,w,1.0,0.0,rgb(0x344e6d),1.0)
+        paint(mut out,3,3.0,17.0,16.0,68.0,32.0,22.0,rgb(0x182333),1.0,1.0,0.0)
+        gloss(mut out,4,81.0,13.0,62.0,33.0,7.0,0xff7566,0xe5261d,0xc40908,0x97110c)
+        rim(mut out,5,81.0,13.0,62.0,33.0,7.0,rgb(0x8d1712),1.0)
+        paint(mut out,6,3.0,81.0,16.0,62.0,30.0,22.0,-1.0,1.0,2.0,1.0)
+        label(mut out,7,w/2.0-122.0,15.0,244.0,30.0,21.0,-2.0,0.52,true)
+        label(mut out,8,w/2.0-122.0,16.0,244.0,30.0,21.0,-1.0,1.0,true)
+        return 9
+    }
+    if kind == 1 {
+        gloss(mut out,0,0.0,0.0,w,h,0.0,0x383838,0x222222,0x0c0c0c,0x050505)
+        fill(mut out,1,0.0,1.0,w,1.0,0.0,-1.0,0.25)
+        return 2
+    }
+    transport_overlay(w,h,kind == 3,0,mut out)
+}
+
+pub fn player_chrome(w: f64, h: f64, bare: bool, live: bool, mut out: [f64]) -> u64 {
+    if out.len() < 100 { return 0 }
+    fill(mut out,0,0.0,0.0,w,h,0.0,-2.0,1.0)
+    if bare { return 1 }
+    transport_overlay(w,h,live,1,mut out)
+}
+
+priv fn transport_overlay(w: f64, h: f64, live: bool, slot: u64, mut out: [f64]) -> u64 {
+    blue_bar(mut out,w,56.0,slot)
+    let n: u64 = slot+3
+    if live {
+        fill(mut out,slot+1,245.0,10.0,w-630.0,36.0,7.0,rgb(0x102439),1.0)
+        fill(mut out,slot+2,260.0,23.0,10.0,10.0,5.0,rgb(0xff644d),1.0)
+        label(mut out,slot+3,273.0,18.0,w-686.0,20.0,15.0,rgb(0x71ecff),1.0,true)
+        n = slot+4
+    } else {
+        label(mut out,slot+1,w/2.0-130.0,13.0,260.0,32.0,21.0,-2.0,0.55,true)
+        label(mut out,slot+2,w/2.0-130.0,14.0,260.0,32.0,21.0,-1.0,1.0,true)
+    }
+    gloss(mut out,n,0.0,h-140.0,w,58.0,0.0,0x43464b,0x282a2e,0x111317,0x050607)
+    fill(mut out,n+1,0.0,h-139.0,w,1.0,0.0,-1.0,0.24)
+    gradient(mut out,n+2,0.0,h-82.0,w,82.0,0.0,-1.0,rgb(0xe6eaf0))
+    n+3
+}
+priv fn fill(mut out: [f64], n: u64, x: f64, y: f64, w: f64, h: f64, r: f64, color: f64, alpha: f64) {
+    paint(mut out,n,2.0,x,y,w,h,r,color,alpha,0.0,0.0)
+}
+priv fn rgb(color: u64) -> f64 { color.to_f64() }
+
+// The same primitives also describe controls. The adapter supplies focus,
+// highlighted state and the platform symbol for each navigation tab.
+priv fn gloss(mut out: [f64], n: u64, x: f64, y: f64, w: f64, h: f64, r: f64,
+              a: u64, b: u64, c: u64, d: u64) {
+    paint(mut out,n,1.0,x,y,w,h,r,rgb(a),rgb(b),rgb(c),rgb(d))
+}
+priv fn gradient(mut out: [f64], n: u64, x: f64, y: f64, w: f64, h: f64, r: f64, a: f64, b: f64) {
+    paint(mut out,n,5.0,x,y,w,h,r,a,b,0.0,0.0)
+}
+priv fn rim(mut out: [f64], n: u64, x: f64, y: f64, w: f64, h: f64, r: f64, color: f64, width: f64) {
+    paint(mut out,n,4.0,x,y,w,h,r,color,width,1.0,0.0)
+}
+priv fn label(mut out: [f64], n: u64, x: f64, y: f64, w: f64, h: f64, size: f64, color: f64, alpha: f64, center: bool) {
+    paint(mut out,n,3.0,x,y,w,h,size,color,alpha,0.0,if center { 1.0 } else { 0.0 })
+}
+priv fn icon(mut out: [f64], n: u64, x: f64, y: f64, size: f64, color: f64, symbol: f64) {
+    paint(mut out,n,6.0,x,y,0.0,0.0,size,color,symbol,1.0,0.0)
+}
+
+// Shared button material. A negative swatch names a system color, just
+// as it does in the paint stream. Flat ramps omit the two middle stops.
+@derive(Copy)
+pub struct KeySurface {
+    pub top: f64
+    pub upper: f64 = 0.0
+    pub lower: f64 = 0.0
+    pub bottom: f64
+    pub edge: f64
+    pub ink: f64 = -1.0
+    pub radius: f64
+    pub glossy: bool = false
+}
+
+pub fn key_surface(topic: bool, selected: bool, pressed: bool) -> KeySurface {
+    if topic {
+        if selected {
+            return KeySurface {
+                top: rgb(0x80b4f5), upper: rgb(0x458ce4), lower: rgb(0x2471ce), bottom: rgb(0x155cae)
+                edge: rgb(0x8d9bab), radius: 7.0, glossy: true
+            }
+        }
+        return KeySurface {
+            top: -1.0, bottom: rgb(0xe3e8ef), edge: rgb(0x8d9bab), ink: rgb(0x263d57), radius: 7.0
+        }
+    }
+    if pressed {
+        return KeySurface { top: rgb(0x324e77), bottom: rgb(0x6788af), edge: rgb(0x3c577b), radius: 6.0 }
+    }
+    KeySurface {
+        top: rgb(0x9aafc9), upper: rgb(0x6986ab), lower: rgb(0x57769e), bottom: rgb(0x45638c)
+        edge: rgb(0x3c577b), radius: 6.0, glossy: true
+    }
+}
+
+priv fn key_face(mut out: [f64], w: f64, h: f64, x: f64, face: KeySurface) {
+    let width = w-2.0*x
+    if face.glossy {
+        paint(mut out,0,1.0,x,2.0,width,h-4.0,face.radius,face.top,face.upper,face.lower,face.bottom)
+    } else {
+        gradient(mut out,0,x,2.0,width,h-4.0,face.radius,face.top,face.bottom)
+    }
+    rim(mut out,1,x,2.0,width,h-4.0,face.radius,face.edge,1.0)
+}
+
+pub enum KeyRole { Button, Link, Favorite, Details, DarkLink, Tab, Topic }
+
+// An explicit role overrides an action tag. A negative movement tag
+// must never turn a plain button into a tab or a topic selector.
+pub fn key_role(style: i64, action: i64) -> KeyRole {
+    let tag = if style != 0 { style } else { std.num.max(0,action) }
+    match tag {
+        -1 => .Tab
+        -2 => .Topic
+        1 => .Link
+        2 => .Favorite
+        3 => .Details
+        4 => .DarkLink
+        _ => .Button
+    }
+}
+
+pub fn key_style(w: f64, h: f64, role: KeyRole, selected: bool, pressed: bool,
+                 hover: bool, enabled: bool, mut out: [f64]) -> u64 {
+    if out.len() < 40 { return 0 }
+    if role is .Tab {
+        let on = selected || pressed
+        let n: u64 = 0
+        if on || hover {
+            paint(mut out,0,7.0,4.0,4.0,w-8.0,h-8.0,6.0,if on { 0.24 } else { 0.11 },0.055,0.0,0.0)
+            rim(mut out,1,4.0,4.0,w-8.0,h-8.0,6.0,-5.0,1.0)
+            n = 2
+        }
+        icon(mut out,n,w/2.0,21.0,22.0,if on { rgb(0x46c6ff) } else { -3.0 },0.0)
+        label(mut out,n+1,0.0,38.0,w,18.0,12.0,if on { -1.0 } else { -4.0 },1.0,true)
+        return n+2
+    }
+    if role is .Topic {
+        let face = key_surface(true,selected,pressed)
+        key_face(mut out,w,h,2.0,face)
+        label(mut out,2,0.0,10.0,w,22.0,14.0,face.ink,1.0,true)
+        return 3
+    }
+    if role is .Link || role is .DarkLink {
+        let color = if hover { rgb(0x0085ee) } else if role is .DarkLink { rgb(0x92cdff) } else { rgb(0x245b99) }
+        label(mut out,0,0.0,5.0,w,21.0,14.0,color,1.0,false)
+        return 1
+    }
+    if role is .Favorite {
+        icon(mut out,0,w/2.0,h/2.0,21.0,if selected || hover { rgb(0xe3920e) } else { rgb(0x8b99aa) },if selected { 2.0 } else { 1.0 })
+        return 1
+    }
+    if role is .Details {
+        paint(mut out,0,2.0,4.0,4.0,w-8.0,h-8.0,18.0,-2.0,0.17,0.0,0.0)
+        gloss(mut out,1,6.0,6.0,w-12.0,h-12.0,16.0,0x98cdff,0x408cf3,0x1966df,0x1b83fa)
+        rim(mut out,2,6.0,6.0,w-12.0,h-12.0,16.0,-1.0,2.0)
+        icon(mut out,3,w/2.0+1.0,h/2.0,13.0,-1.0,3.0)
+        return 4
+    }
+    let face = key_surface(false,selected,pressed)
+    key_face(mut out,w,h,1.0,face)
+    label(mut out,2,0.0,(h-17.0)/2.0,w,20.0,13.0,face.ink,if enabled { 1.0 } else { 0.48 },true)
+    3
+}
+
+// Guide buttons use a raised edge until pressed. The primary gradient is
+// specified in decimal components to preserve the original device colors.
+pub fn guide_key(w: f64, h: f64, tab: bool, primary: bool, selected: bool,
+                 pressed: bool, hover: bool, mut out: [f64]) -> u64 {
+    let down = selected || pressed
+    if out.len() < 70 || (tab && !down && !hover) { return 0 }
+    fill(mut out,0,1.0,3.0,w-2.0,h-4.0,8.0,-1.0,0.19)
+    fill(mut out,1,1.0,2.0,w-2.0,h-4.0,8.0,gray(3.5),1.0)
+    let n: u64 = 3
+    if primary {
+        gradient(mut out,2,2.0,3.0,w-4.0,h-6.0,7.0,-6.0,-7.0)
+        paint(mut out,3,7.0,4.0,4.0,w-8.0,h*0.37,5.0,0.32,0.02,0.0,0.0)
+        n = 4
+    } else if down {
+        gradient(mut out,2,2.0,3.0,w-4.0,h-6.0,7.0,gray(5.2),gray(14.0))
+    } else {
+        gradient(mut out,2,2.0,3.0,w-4.0,h-6.0,7.0,
+                 if hover { gray(42.0) } else { gray(33.5) },if hover { gray(23.0) } else { gray(19.0) })
+    }
+    if !down {
+        rim(mut out,n,2.0,3.0,w-4.0,h-6.0,7.0,-5.0,0.75)
+        paint(mut out,n+1,7.0,5.0,3.0,w-10.0,2.0,1.0,0.26,0.0,0.0,0.0)
+        n += 2
+    }
+    if selected {
+        fill(mut out,n,w/2.0-16.0,h-6.0,32.0,3.0,1.5,-8.0,1.0)
+        n += 1
+    }
+    n
+}
+
+pub fn transport_key(w: f64, h: f64, play: bool, captions: bool, compact: bool,
+                     enabled: bool, active: bool, mut out: [f64]) -> u64 {
+    if out.len() < 30 { return 0 }
+    let x = w/2.0
+    let y = h/2.0
+    if captions || compact {
+        let size = if captions { if compact { 16.0 } else { 18.0 } } else if play { 18.0 } else { 15.0 }
+        let dim = if captions { gray(45.0) } else { gray(48.0) }
+        icon(mut out,0,x,y,size,if !enabled { dim } else if active { rgb(0x8fffd3) } else { -1.0 },0.0)
+        return 1
+    }
+    let n: u64 = 0
+    if play {
+        gloss(mut out,0,x-21.0,y-21.0,42.0,42.0,21.0,0x737981,0x40454c,0x25282c,0x14171b)
+        paint(mut out,1,4.0,x-21.0,y-21.0,42.0,42.0,21.0,-1.0,1.0,0.44,0.0)
+        n = 2
+    }
+    let color = if !enabled { gray(42.0) } else if active { rgb(0x57c4ff) } else { -1.0 }
+    icon(mut out,n,x,y,if play { 20.0 } else { 18.0 },color,0.0)
+    n+1
+}
+
+pub fn row_chrome(w: f64, h: f64, hover: bool, pressed: bool, x: f64, y: f64,
+                  width: f64, height: f64, mut out: [f64]) -> u64 {
+    if out.len() < 30 { return 0 }
+    let top = if hover { rgb(0xf2f8ff) } else { -1.0 }
+    let bottom = if pressed { rgb(0xb3d5fe) } else if hover { rgb(0xe5effb) } else { rgb(0xf5f6f8) }
+    gradient(mut out,0,0.0,0.0,w,h,0.0,top,bottom)
+    fill(mut out,1,0.0,h-1.0,w,1.0,0.0,rgb(0xc0c5cc),1.0)
+    fill(mut out,2,x-2.0,y-2.0,width+4.0,height+4.0,5.0,rgb(0x404751),1.0)
+    3
+}
+
+pub fn seek_chrome(x: f64, y: f64, w: f64, h: f64, knob: bool, pressed: bool,
+                   value: f64, low: f64, high: f64, mut out: [f64]) -> u64 {
+    if out.len() < 20 { return 0 }
+    let cy = y+h/2.0
+    if knob {
+        let r = if pressed { 7.0 } else { 5.0 }
+        fill(mut out,0,x+w/2.0-r,cy-r,2.0*r,2.0*r,r,-1.0,1.0)
+        return 1
+    }
+    fill(mut out,0,x,cy-2.0,w,4.0,2.0,-1.0,0.28)
+    let progress = w*((value-low)/std.num.max(1.0,high-low))
+    if progress <= 0.0 { return 1 }
+    fill(mut out,1,x,cy-2.0,progress,4.0,2.0,rgb(0x8fffd3),1.0)
+    2
+}
+
+// The listings board and cells share the receiver's draw buffer. Operation
+// 11 paints the radial light, 12 draws the inset glass, 13 fills a solid rect.
+pub fn guide_board(w: f64, h: f64, split: f64, mut out: [f64]) -> u64 {
+    if out.len() < 530 { return 0 }
+    paint(mut out,0,13.0,0.0,0.0,w,h,0.0,rgb(0x080f1d),0.0,0.0,0.0)
+    gradient(mut out,1,0.0,0.0,w,split,0.0,rgb(0x152e50),rgb(0x091729))
+    paint(mut out,2,11.0,w*0.30,0.0,0.0,0.0,w*0.58,rgb(0x4978a4),0.48,0.0,0.0)
+    paint(mut out,3,8.0,0.0,1.0,w,split,0.5,-2.0,0.08,3.0,0.0)
+    gradient(mut out,4,0.0,split,w,43.0,0.0,rgb(0x3c495c),rgb(0x18212f))
+    paint(mut out,5,8.0,0.0,split+1.0,w,split+42.0,0.5,-1.0,0.038,2.0,0.0)
+    fill(mut out,6,0.0,split,w,1.0,0.0,-1.0,0.36)
+    fill(mut out,7,0.0,split+42.0,w,1.0,0.0,-101.0,1.0)
+    paint(mut out,8,12.0,20.0,split+16.0,11.0,11.0,5.0,0.0,0.0,0.0,0.0)
+    gradient(mut out,9,22.0,split+18.0,7.0,7.0,3.5,rgb(0xffefae),rgb(0xf0941c))
+    let i: u64 = 0
+    while i < 20 {
+        let x = w/2.0-58.0+i.to_f64()*6.0
+        fill(mut out,10+i*2,x,split+15.0,3.0,15.0,1.5,-1.0,0.16)
+        fill(mut out,11+i*2,x,split+14.0,3.0,15.0,1.5,-2.0,0.55)
+        i += 1
+    }
+    paint(mut out,50,12.0,w-131.0,7.0,108.0,28.0,5.0,0.0,0.0,0.0,0.0)
+    gradient(mut out,51,0.0,h-35.0,w,35.0,0.0,rgb(0x19283d),rgb(0x0c1524))
+    fill(mut out,52,0.0,h-35.0,w,1.0,0.0,-1.0,0.16)
+    53
+}
+
+pub fn guide_cell(w: f64, h: f64, preview: bool, selected: bool, numbered: bool,
+                  hover: bool, pressed: bool, mut out: [f64]) -> u64 {
+    if out.len() < 40 { return 0 }
+    if preview {
+        gradient(mut out,0,0.0,0.0,w,h,9.0,rgb(0x8a9ab0),rgb(0x26374d))
+        paint(mut out,1,12.0,1.0,1.0,w-2.0,h-2.0,8.0,0.0,0.0,0.0,0.0)
+        return 2
+    }
+    if selected {
+        gradient(mut out,0,0.0,0.0,w,h,6.0,rgb(0xffedb6),rgb(0xe6ad4d))
+    } else if numbered {
+        gradient(mut out,0,0.0,0.0,w,h,5.0,if hover { rgb(0x415c7d) } else { rgb(0x314664) },rgb(0x17293e))
+    } else {
+        gradient(mut out,0,0.0,0.0,w,h,5.0,if hover { rgb(0x34547b) } else { rgb(0x203754) },rgb(0x10233e))
+    }
+    let color = if selected { rgb(0xffecbb) } else if hover { rgb(0x9dbadd) } else { -1.0 }
+    paint(mut out,1,4.0,0.0,0.0,w,h,5.0,color,1.0,if selected || hover { 1.0 } else { 0.11 },0.0)
+    fill(mut out,2,5.0,1.0,w-10.0,0.5,0.0,-1.0,0.21)
+    if !pressed { return 3 }
+    fill(mut out,3,0.0,0.0,w,h,5.0,-2.0,0.18)
+    4
+}
+
+// Reserve the final ten scalars for the measured native caption and clip.
+pub fn guide_button(w: f64, h: f64, tab: bool, primary: bool, selected: bool,
+                    pressed: bool, hover: bool, enabled: bool, focus: bool,
+                    textWidth: f64, textHeight: f64, mut out: [f64]) -> u64 {
+    if out.len() < 100 { return 0 }
+    let current = tab && selected
+    let n = guide_key(w,h,tab,primary,current,pressed,hover,mut out)
+    let shade = if primary { gray(9.0) } else if tab && !current && !pressed && !hover { gray(80.0) } else { gray(98.0) }
+    let y = h/2.0 + (if pressed { 1.0 } else { 0.0 }) - (if current { 1.0 } else { 0.0 })
+    let left = std.f64.floor((w-textWidth)/2.0) + (if primary { 10.0 } else { 0.0 })
+    if focus {
+        paint(mut out,n,17.0,1.0,2.0,w-2.0,h-4.0,8.0,2.0,0.0,0.0,0.0)
+        n += 1
+    }
+    if primary {
+        let x = left-14.0
+        paint(mut out,n,21.0,x-0.42*11.0,y-0.55*11.0,x+0.58*11.0,y,y+0.55*11.0,shade,0.0,0.0,0.0)
+        n += 1
+    }
+    paint(mut out,9,0.0,3.0,2.0,w-6.0,h-4.0,left,if enabled { shade } else { gray(52.0) },
+          std.f64.round(y-textHeight/2.0),0.0,0.0)
+    n
+}
+
+pub fn focus_ring(w: f64, h: f64, n: u64, focused: bool, mut out: [f64]) -> u64 {
+    if !focused || n >= out.len()/10 { return n }
+    paint(mut out,n,17.0,0.0,0.0,w,h,6.0,2.0,0.0,0.0,0.0)
+    n+1
+}
+
+pub fn playback_button(w: f64, h: f64, play: bool, captions: bool, compact: bool,
+                       enabled: bool, hover: bool, selected: bool, pressed: bool,
+                       focused: bool, mut out: [f64]) -> u64 {
+    if out.len() < 40 { return 0 }
+    let active = hover || (if captions { selected } else { pressed })
+    let n = transport_key(w,h,play,captions,compact,enabled,active,mut out)
+    focus_ring(w,h,n,focused && !compact && !captions,mut out)
+}

@@ -1,0 +1,100 @@
+namespace tubecore
+
+test "cached search restores the original result handles and rejects delayed channel replies" {
+    let push = page_transition(PageEvent {
+        action: "load", target: 4, current: 12, capture: true, populated: true, offset: 76.0,
+        progress: BrowseProgress { token: 12, tab: 3, terms: "Space", finished: [true] },
+        channelID: "UCSMOQeBJ2RAnuFungnQOxLg", channelName: "Orbit"
+    })
+    assert push.page[0].progress.creator == "Orbit" && push.page[0].progress.token == 13
+    let back = page_transition(PageEvent {
+        action: "back", target: 0, current: 13, history: push.snapshot.history.clone(),
+        progress: push.page[0].progress.clone()
+    })
+    assert back.snapshot.restore[0].handle == push.snapshot.store && back.snapshot.restore[0].page.offset == 76.0
+    assert back.snapshot.history.pages.is_empty()
+    let page = back.page[0]
+    assert page.searchText == "Space" && page.progress.tab == 3 && page.progress.token == 14
+    assert page.progress.creator.is_empty() && page.progress.finished[0]
+    assert command_order(page.commands) == "context,bind,clearCover,handles,select,render,scroll"
+    let late = browse_reply(BrowseReply { progress: page.progress.clone(), current: 14, token: 13, index: 0, error: "late" },false)
+    assert !late.accepted && late.commands.is_empty() && late.progress.message.is_empty()
+}
+
+test "incomplete channel reload retains the original creator and request identity" {
+    let id = "UCSMOQeBJ2RAnuFungnQOxLg"
+    let first = page_transition(PageEvent { action: "load", target: 4, channelID: id.clone(), channelName: "Orbit" })
+    let search = page_transition(PageEvent { action: "load", target: 3, capture: true, current: 1,
+        progress: first.page[0].progress.clone(), search: "Nature" })
+    let back = page_transition(PageEvent { action: "back", target: 0, current: 2, history: search.snapshot.history.clone(),
+        progress: search.page[0].progress.clone() })
+    let reload = back.page[0]
+    assert reload.inputs[0].token == 3 && reload.inputs[0].index == 0
+    assert reload.inputs[0].extract.args[6] == first.page[0].inputs[0].extract.args[6] && reload.progress.token == 3
+    assert reload.progress.creator == "Orbit" && reload.progress.channelID == id
+    assert reload.commands.contains("fetch") && !reload.commands.contains("handles")
+    assert back.snapshot.history.pages.is_empty()
+    let empty = browse_reply(BrowseReply { progress: reload.progress.clone(), current: 3, token: 3, index: 0, error: "Offline" },false)
+    assert empty.accepted && empty.progress.message == "Offline"
+}
+
+test "returning to pinned Featured preserves the current search for Back" {
+    let home = BrowseProgress { token: 8, tab: 0, finished: [true] }
+    let search = page_transition(PageEvent {
+        action: "load", target: 3, current: 8, history: BrowserHistory {}, progress: home,
+        capture: true, populated: true, search: "Science", offset: 124.0
+    })
+    let progress = search.page[0].progress.clone()
+    progress.finished = [true]
+    let pin = page_transition(PageEvent {
+        action: "featured", target: 0, current: 9, history: search.snapshot.history.clone(),
+        progress, capture: true, populated: true
+    })
+    assert pin.page[0].progress.tab == 0 && pin.page[0].progress.token == 10
+    assert pin.snapshot.restore[0].page.offset == 124.0 && pin.page[0].searchText.is_empty()
+    let back = page_transition(PageEvent {
+        action: "back", target: 0, current: 10, history: pin.snapshot.history.clone(),
+        progress: pin.page[0].progress.clone()
+    })
+    assert back.page[0].searchText == "Science" && back.page[0].progress.token == 11
+    assert back.snapshot.restore[0].handle == pin.snapshot.store
+}
+
+test "featured preview follows the first successful shelf through Back and pinned restore" {
+    let first = browse_reply(BrowseReply {
+        progress: BrowseProgress { token: 7, tab: 0, finished: [false,false,false] },
+        current: 7, token: 7, index: 2, count: 3
+    },false)
+    let empty = browse_reply(BrowseReply { progress: first.progress, current: 7, token: 7, index: 0 },false)
+    let last = browse_reply(BrowseReply { progress: empty.progress, current: 7, token: 7, index: 1, count: 1 },false)
+    assert !last.feature && last.progress.preview.len() == 1 && last.progress.preview[0].group == 2
+    let search = page_transition(PageEvent {
+        action: "load", target: 3, current: 7, capture: true, populated: true,
+        progress: last.progress, search: "Space"
+    })
+    assert search.page[0].progress.preview.is_empty()
+    for action in ["back","featured"] {
+        let restored = page_transition(PageEvent {
+            action: action.clone(), target: 0, current: 8, history: search.snapshot.history.clone(),
+            progress: search.page[0].progress.clone()
+        })
+        let preview = restored.page[0].progress.preview
+        assert preview.len() == 1 && preview[0].group == 2 && preview[0].row == 0
+        assert restored.snapshot.restore[0].handle == search.snapshot.store
+    }
+}
+
+test "a reissued unfinished page must choose a new preview from its own replies" {
+    let push = page_transition(PageEvent {
+        action: "load", target: 3, capture: true, populated: true, current: 7,
+        progress: BrowseProgress { token: 7, tab: 0, finished: [false,true], preview: [ShelfItem { group: 1, row: 0 }] }
+    })
+    let back = page_transition(PageEvent {
+        action: "back", target: 0, current: 8, history: push.snapshot.history, queries: ["A","B"]
+    })
+    assert back.page[0].progress.preview.is_empty() && back.page[0].commands.contains("fetch")
+    let reply = browse_reply(BrowseReply {
+        progress: back.page[0].progress.clone(), current: 9, token: 9, index: 0, count: 2
+    },false)
+    assert reply.feature && reply.progress.preview[0].group == 0
+}

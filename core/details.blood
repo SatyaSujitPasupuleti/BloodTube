@@ -1,0 +1,425 @@
+namespace tubecore
+
+// Dates and counts arrive formatted for the user's locale. The document
+// itself stays independent of NSAttributedString, fonts and screen readers.
+@derive(std.Json)
+pub struct DiscussionEntry {
+    pub author: str
+    pub creator: bool
+    pub pinned: bool
+    pub text: str
+    pub age: str
+    pub likes: str
+}
+
+@derive(std.Json)
+pub struct InspectorData {
+    pub channelId: str = ""
+    pub loaded: bool = false
+    pub channel: str = ""
+    pub uploader: str = ""
+    pub handle: str = ""
+    pub subscribers: str = ""
+    pub title: str = ""
+    pub counts: Vec<str> = []
+    pub date: str = ""
+    pub description: str = ""
+    pub comments: Vec<DiscussionEntry> = []
+    pub loading: bool = false
+    pub error: str = ""
+}
+
+@derive(std.Json)
+pub struct Paragraph {
+    pub leading: u64 = 2
+    pub text: str
+    pub size: u64
+    pub spacing: u64
+    pub weight: u64 = 0
+    pub color: i64 = -11
+}
+
+@derive(std.Json)
+pub struct Inspector {
+    pub tabs: Vec<str> = ["About","Comments"]
+    pub accessibility: str = "Video information"
+    pub labels: Vec<LabelSpec> = [
+        LabelSpec { role: "name", text: "", pointSize: 17.0, weight: 2 },
+        LabelSpec { role: "byline", text: "", pointSize: 12.0, color: -9 }
+    ]
+    pub buttons: Vec<ButtonSpec>
+    pub tabEvents: Vec<str> = ["about","comments"]
+    pub selectedTab: u64
+    pub frame: Vec<u64> = [0,0,344,400]
+    pub scrollFrame: Vec<u64> = [0,0,320,256]
+    pub inset: Vec<u64> = [11,14]
+    pub layout: Vec<str> = ["name","byline","close","visit","retry","tabs","scroll"]
+    pub channelId: str
+    pub canVisit: bool
+    pub fetch: bool
+    pub channel: str
+    pub byline: str
+    pub label: str
+    pub retry: bool
+    pub announcement: str = ""
+    pub lines: Vec<Paragraph> = []
+}
+
+priv fn facts(values: [str]) -> str {
+    let line = ""
+    for value in values {
+        if value.is_empty() { continue }
+        if !line.is_empty() { line.push("   ·   ") }
+        line.push(value)
+    }
+    line
+}
+
+pub fn inspector(data: InspectorData, discussion: bool) -> Inspector {
+    let name = if !data.channel.is_empty() { data.channel.clone() }
+        else if !data.uploader.is_empty() { data.uploader.clone() } else { "Channel unavailable" }
+    let handle = if data.handle.starts_with("@") { data.handle.clone() } else { "" }
+    let canVisit = channel_id(std.bytes.of_str(data.channelId))
+    let view = Inspector {
+        canVisit
+        channelId: if canVisit { data.channelId.clone() } else { "" }
+        selectedTab: if discussion { 1 } else { 0 }
+        buttons: [
+            ButtonSpec { action: "close", event: "closeInspector", title: "×", size: 20, weight: 0,
+                tooltip: "Close video details", hint: "Close video details" },
+            ButtonSpec { action: "visit", event: "visitChannel", title: "View channel", enabled: canVisit,
+                tooltip: if canVisit { "Browse videos from this channel" } else { "No channel link was supplied" } },
+            ButtonSpec { action: "retry", event: "retryComments", title: "Retry" }
+        ]
+        fetch: discussion && !data.loaded && !data.loading && data.error.is_empty()
+        channel: name
+        byline: facts([handle,data.subscribers.clone()])
+        label: if discussion { "Top comments" } else { "Video description" }
+        retry: discussion && !data.error.is_empty()
+    }
+    view.labels[0].text = view.channel.clone()
+    view.labels[0].hint = view.channel.clone()
+    view.labels[1].text = view.byline.clone()
+    view.labels[1].hint = view.byline.clone()
+    if !discussion {
+        if !data.title.is_empty() {
+            view.lines.push(Paragraph { text: data.title.clone(), size: 16, weight: 2, spacing: 7 })
+        }
+        let counts = facts(data.counts)
+        if !counts.is_empty() {
+            view.lines.push(Paragraph { text: counts, size: 12, color: -9, spacing: 7 })
+        }
+        if !data.date.is_empty() {
+            view.lines.push(Paragraph { text: data.date.clone(), size: 12, color: -9, spacing: 12 })
+        }
+        let text = if data.description.is_empty() { "No description provided." } else { data.description.clone() }
+        view.lines.push(Paragraph { text, size: 14, spacing: 8 })
+    } else if data.comments.is_empty() {
+        view.announcement = if data.loading { "Loading top comments…" }
+            else if view.retry { data.error.clone() } else { "No public comments to show." }
+        view.lines.push(Paragraph { text: view.announcement.clone(), size: 14, spacing: 8 })
+    } else {
+        view.lines.push(Paragraph { text: view.label.clone(), size: 16, weight: 2, spacing: 12 })
+        for entry in data.comments {
+            let name = if entry.author.is_empty() { "YouTube user" } else { entry.author.clone() }
+            let author = facts([name,if entry.creator { "Creator" } else { "" },if entry.pinned { "Pinned" } else { "" }])
+            let meta = facts([entry.age.clone(),entry.likes.clone()])
+            view.lines.push(Paragraph { text: author, size: 13, weight: 2, spacing: 4 })
+            if !entry.text.is_empty() { view.lines.push(Paragraph { text: entry.text.clone(), size: 14, spacing: 5 }) }
+            view.lines.push(Paragraph { text: if meta.is_empty() { " " } else { meta.clone() }, size: 12, color: -9, spacing: 18 })
+        }
+    }
+    view
+}
+
+@derive(std.Json)
+pub struct DiscussionState {
+    pub generation: u64 = 0
+    pub loading: bool = false
+    pub loaded: bool = false
+    pub error: str = ""
+    pub visible: bool = false
+    pub closed: bool = false
+}
+
+@derive(std.Json)
+pub struct DiscussionEvent {
+    pub state: DiscussionState = DiscussionState {}
+    pub event: str
+    pub token: u64 = 0
+    pub id: str = ""
+}
+
+@derive(std.Json)
+pub struct DiscussionUpdate {
+    pub state: DiscussionState
+    pub fetch: bool = false
+    pub render: bool = false
+    pub accept: bool = false
+    pub cancel: bool = false
+}
+
+// The inspector belongs to one video. Switching tabs keeps its outstanding
+// request alive, while detaching the inspector permanently invalidates it.
+pub fn discussion_step(input: DiscussionEvent) -> DiscussionUpdate {
+    let result = DiscussionUpdate { state: input.state.clone() }
+    if result.state.closed { return result }
+    match input.event {
+        "close" => {
+            result.cancel = result.state.loading
+            result.state.loading = false
+            result.state.visible = false
+            result.state.closed = true
+        }
+        "about" => {
+            result.state.visible = false
+            result.render = true
+        }
+        "comments" | "retry" => {
+            if input.event == "retry" && (!result.state.visible || result.state.error.is_empty()) { return result }
+            result.state.visible = true
+            result.render = true
+            if input.event == "retry" { result.state.error = "" }
+            if !result.state.loading && !result.state.loaded && result.state.error.is_empty() {
+                result.state.generation += 1
+                result.state.loading = true
+                result.fetch = true
+            }
+        }
+        "success" | "failure" | "unavailable" => {
+            if !result.state.loading || result.state.generation != input.token { return result }
+            result.accept = true
+            result.state.loading = false
+            result.state.loaded = input.event == "success"
+            if !result.state.loaded {
+                let request = comment_request(input.id)
+                result.state.error = if input.event == "failure" { request.failure } else { request.unavailable }
+            }
+            result.render = result.state.visible
+        }
+        _ => {}
+    }
+    result
+}
+
+@derive(std.Json)
+pub struct CreatorLookup {
+    pub channel: str = ""
+    pub video: str = ""
+    pub token: i64 = 0
+    pub current: i64 = 0
+    pub visible: bool = true
+}
+
+@derive(std.Json)
+pub struct CreatorAction {
+    pub commands: Vec<str> = []
+    pub extract: ExtractRequest = ExtractRequest {}
+    pub generation: i64 = 0
+    pub action: str = "ignore"
+    pub label: str = ""
+}
+
+pub fn creator_action(input: CreatorLookup, reply: bool) -> CreatorAction {
+    let plan = CreatorAction {}
+    if reply {
+        plan.commands.push("enable")
+        if !input.visible || input.token != input.current { return plan }
+    }
+    if channel_id(std.bytes.of_str(input.channel)) {
+        plan.action = "open"
+        if reply { plan.commands.push("bind") }
+        plan.commands.push("open")
+    } else if reply {
+        plan.action = "error"
+        plan.label = "Channel unavailable"
+        plan.commands.push("error")
+    } else if video_id(std.bytes.of_str(input.video)) {
+        plan.action = "resolve"
+        plan.extract = watch_request(input.video)
+        plan.generation = input.current
+        plan.commands = ["disable","resolve"]
+    }
+    plan
+}
+
+pub fn detail_count(value: i64, formatted: str, noun: str) -> str {
+    if value < 0 || formatted.is_empty() { return "" }
+    if value == 1 { return "${formatted} ${noun}" }
+    "${formatted} ${noun}s"
+}
+
+// Store normalized public data with the request generation. Raw extractor
+// fields are only read on open or after a reply passes the generation check.
+@derive(std.Json)
+pub struct InspectorSession {
+    pub id: str = ""
+    pub discussion: DiscussionState = DiscussionState {}
+    pub data: InspectorData = InspectorData {}
+}
+
+@derive(std.Json)
+pub struct InspectorEvent {
+    pub state: InspectorSession = InspectorSession {}
+    pub event: str
+    pub token: u64 = 0
+    pub id: str = ""
+    pub status: i64 = -1
+    pub date: str = ""
+    pub likes: Vec<str> = []
+}
+
+@derive(std.Json)
+pub struct InspectorPlan {
+    pub state: InspectorSession
+    pub commands: Vec<str> = []
+    pub views: Vec<Inspector> = []
+    pub requests: Vec<ExtractRequest> = []
+    pub channel: str = ""
+    pub title: str = ""
+}
+
+// The host supplies localized digits. Only the extractor's numeric value
+// determines whether a count is shown and which noun form to use.
+priv fn metric(row: std.json.Value, key: str, digits: str, noun: str) -> str {
+    let number = row.get_view(key) ?? return ""
+    detail_count(number.as_i64() ?? -1,digits,noun)
+}
+
+pub fn inspector_event(move input: InspectorEvent, root: std.json.Value) -> InspectorPlan {
+    let event = input.event
+    let plan = InspectorPlan { state: input.state }
+    if plan.state.discussion.closed { return plan }
+    if event == "delivery" && !input.id.is_empty() && input.id != plan.state.id { return plan }
+    if event == "open" {
+        let video = root.get_view("metadata") ?? std.json.Value.Null
+        let digits = root.get_view("digits") ?? std.json.Value.Null
+        return open_inspector(input.id,input.date,video,digits,false)
+    }
+    let leaving = event == "visit" || event == "dismiss"
+    if event == "visit" {
+        let view = inspector(plan.state.data,false)
+        if !view.canVisit { return plan }
+        plan.channel = view.channelId
+        plan.title = view.channel
+    }
+    let kind = if leaving { "close" } else { event.clone() }
+    if event == "delivery" || event == "success" {
+        kind = "failure"
+        if event == "success" || input.status == 0 {
+            if root.get_view("rows") is .Some(rows) {
+                if rows.is_array() && rows.len() == input.likes.len() { kind = "success" }
+            }
+        }
+    }
+    let step = discussion_step(DiscussionEvent {
+        event: kind, token: input.token,
+        state: plan.state.discussion.clone(), id: plan.state.id.clone()
+    })
+    plan.state.discussion = step.state
+    if step.cancel { plan.commands.push("cancel") }
+    if leaving { plan.commands.push("dismiss") }
+    if event == "visit" { plan.commands.push("channel") }
+    if step.accept {
+        plan.commands.push("release")
+        plan.state.data.comments = []
+        if plan.state.discussion.loaded && !input.likes.is_empty() {
+            let rows = root.get_view("rows") ?? return plan
+            let i: u64 = 0
+            while i < rows.len() {
+                let row = rows.at_view(i) ?? return plan
+                plan.state.data.comments.push(DiscussionEntry {
+                    author: field(row,"author").trim(), text: field(row,"text").trim(),
+                    age: field(row,"_time_text").trim(), likes: metric(row,"like_count",input.likes[i],"like"),
+                    creator: positive_flag(row,"author_is_uploader"), pinned: positive_flag(row,"is_pinned")
+                })
+                i += 1
+            }
+        }
+    }
+    if step.render {
+        let data = plan.state.data.clone()
+        data.loading = plan.state.discussion.loading
+        data.loaded = plan.state.discussion.loaded
+        data.error = plan.state.discussion.error.clone()
+        plan.views.push(inspector(data,plan.state.discussion.visible))
+        plan.commands.push("render")
+    }
+    if step.fetch {
+        plan.requests.push(comment_request(plan.state.id))
+        plan.commands.push("fetch")
+    }
+    plan
+}
+
+pub fn inspector_document(input: [u8]) -> str {
+    let text = std.text.from_utf8_slice(input) ?? return ""
+    let event = std.json.decode<InspectorEvent>(text) ?? return ""
+    let root = std.json.Value.parse_bytes(input) ?? return ""
+    std.json.encode(inspector_event(move event,root))
+}
+
+// Native hosts pass localized strings. A host without a formatter uses
+// the extractor's exact integer, preserving the same missing-count rules.
+priv fn count_text(row: std.json.Value, key: str, digits: std.json.Value, plain: bool, noun: str) -> str {
+    if !plain { return metric(row,key,field(digits,key),noun) }
+    let value = row.get_view(key) ?? return ""
+    let n = value.as_i64() ?? return ""
+    detail_count(n,"$n",noun)
+}
+
+priv fn open_inspector(move id: str, move date: str, video: std.json.Value, digits: std.json.Value, plain: bool) -> InspectorPlan {
+    let data = InspectorData {
+        date,
+        subscribers: count_text(video,"channel_follower_count",digits,plain,"subscriber")
+        counts: [
+            count_text(video,"view_count",digits,plain,"view"),
+            count_text(video,"like_count",digits,plain,"like"),
+            count_text(video,"comment_count",digits,plain,"comment")
+        ]
+        channelId: field(video,"channel_id").trim()
+        channel: field(video,"channel").trim()
+        uploader: field(video,"uploader").trim()
+        handle: field(video,"uploader_id").trim()
+        title: field(video,"title").trim()
+        description: field(video,"description").trim()
+    }
+    let view = inspector(data,false)
+    InspectorPlan { state: InspectorSession { id, data }, views: [view] }
+}
+
+pub fn inspect_watch(id: str, output: str) -> Option<InspectorPlan> {
+    if !video_id(std.bytes.of_str(id)) { return .None }
+    for line in output.lines() {
+        let row = std.json.Value.parse(line) ?? continue
+        if field(row,"id") != id { continue }
+        let stamp = field(row,"upload_date")
+        let n = std.num.parse_i64(stamp) ?? 0
+        let date = if stamp.len() == 8 && n > 0 { "${n/10000}-${pair(n/100%100)}-${pair(n%100)}" } else { "" }
+        return .Some(open_inspector(id.clone(),move date,row,std.json.Value.Null,true))
+    }
+    .None
+}
+
+pub fn inspect_comments(move state: InspectorSession, id: str, token: u64, raw: str) -> InspectorPlan {
+    let input = InspectorEvent { event: "delivery", state, id: id.clone(), token }
+    if input.state.id != id || input.state.discussion.closed || !input.state.discussion.loading ||
+        token != input.state.discussion.generation {
+        return InspectorPlan { state: input.state }
+    }
+    if raw.is_empty() { return inspector_event(move input,std.json.Value.Null) }
+    let document = "{\"rows\":"
+    document.push(raw)
+    document.push("}")
+    let root = std.json.Value.parse(document) ?? std.json.Value.Null
+    if root.get_view("rows") is .Some(rows) {
+        while input.likes.len() < rows.len() {
+            let row = rows.at_view(input.likes.len()) ?? break
+            let number = row.get_view("like_count") ?? std.json.Value.Null
+            let value = number.as_i64() ?? -1
+            input.likes.push(if value < 0 { "" } else { "$value" })
+        }
+        input.status = 0
+    }
+    inspector_event(move input,root)
+}

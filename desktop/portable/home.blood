@@ -1,0 +1,172 @@
+namespace tubedesktop
+
+struct Home {
+    names: Vec<str> = []
+    editor: Option<tubecore.TopicPanel> = .None
+    selected: Vec<str> = []
+    custom: str = ""
+    valid: bool = false
+    status: str = ""
+    dirty: bool = false
+    warning: str = ""
+    jobs: Vec<tubecore.ShelfFetch> = []
+    groups: Vec<Vec<Video>> = []
+    shelves: Vec<tubecore.ShelfView> = []
+}
+
+fn validate_topics(mut home: Home) {
+    let check = tubecore.feeds(home.selected,home.custom,false)
+    home.valid = check.valid
+    home.status = check.status
+}
+
+fn toggle_preset(mut s: State, move name: str) {
+    let panel = s.home.editor.take() ?? return
+    let selected: Vec<str> = []
+    for button in panel.buttons {
+        let active = s.home.selected.contains(button.title)
+        if active != (button.title == name) { selected.push(button.title.clone()) }
+    }
+    s.home.selected = move selected
+    s.home.editor = .Some(move panel)
+    validate_topics(mut s.home)
+}
+
+fn show_home(mut s: State, move event: str) {
+    let intent = tubecore.HomeIntent {
+        event, stored: s.home.names.clone(), sheet: s.home.editor is .Some(_),
+        selected: s.home.selected.clone(), text: s.home.custom.clone()
+    }
+    let plan = tubecore.home_event(move intent)
+    for op in plan.commands {
+        match op {
+            "sheet" => {
+                let panel = plan.panel.pop() ?? return
+                s.home.selected = []
+                for button in panel.buttons {
+                    if button.selected { s.home.selected.push(button.title.clone()) }
+                }
+                s.home.custom = panel.custom.clone()
+                s.home.editor = .Some(move panel)
+                validate_topics(mut s.home)
+            }
+            "validate" => validate_topics(mut s.home)
+            "dismiss" => s.home.editor = .None
+            "save" => { s.home.dirty = true; s.home.warning = "" }
+            "install" => s.home.names = plan.selection[0].names.clone()
+            "load" => load_featured(mut s,plan.selection[0])
+            _ => {}
+        }
+    }
+}
+
+priv fn load_featured(mut s: State, selection: tubecore.FeedSelection) {
+    let plan = tubecore.browse(tubecore.BrowseRequest {
+        current: s.progress.token, tab: selection.tab, limit: 16,
+        queries: selection.queries.clone(), channel: "", search: ""
+    })
+    s.guide = Guide {}
+    s.collection = .Results
+    s.progress = plan.progress
+    s.home.jobs = plan.inputs
+    s.home.groups = []
+    for job in s.home.jobs { s.home.groups.push([]) }
+    project_featured(mut s)
+    schedule_topic(mut s)
+}
+
+// Keep the worker serial so a replacement search can supersede queued
+// topics. Each delivery still passes the same generation and slot checks.
+priv fn schedule_topic(mut s: State) {
+    for job in s.home.jobs {
+        if !s.progress.finished[job.index] {
+            s.pending = .Some(job.clone())
+            s.status = "Loading ${s.home.names[job.index]}…"
+            s.busy = true
+            return
+        }
+    }
+    s.busy = false
+    s.status = if s.results.is_empty() { s.progress.message.clone() } else { "Featured" }
+}
+
+fn receive_featured(mut s: State, move update: tubecore.BrowseUpdate, move reply: ShelfReply) {
+    if update.index >= s.home.groups.len() { return }
+    s.progress = update.progress
+    s.home.groups[update.index] = reply.rows
+    project_featured(mut s)
+    schedule_topic(mut s)
+}
+
+priv fn project_featured(mut s: State) {
+    let input = tubecore.PageInput {
+        request: tubecore.ShelfRequest {
+            titles: s.home.names.clone(), depth: s.progress.depth, section: s.progress.tab,
+            channel: "", terms: "", caption: "Featured"
+        }
+        finished: s.progress.finished.clone(), message: s.progress.message.clone(),
+        width: 960.0, height: 680.0
+    }
+    for group in s.home.groups {
+        let sources: Vec<tubecore.RowSource> = []
+        for v in group {
+            sources.push(tubecore.RowSource {
+                title: v.title.clone(), id: v.id.clone(), channel: v.author.clone(),
+                channelID: v.creator.clone(), stats: v.stats.clone(), runtime: v.runtime.clone()
+            })
+        }
+        input.sources.push(move sources)
+    }
+    for video in s.saved { input.saved.push(video.id.clone()) }
+    let page = tubecore.shelf_page(input,!s.progress.preview.is_empty())
+    s.results = []
+    for slot in page.queue { s.results.push(s.home.groups[slot.group][slot.row].clone()) }
+    s.home.shelves = page.groups
+}
+
+fn draw_topics(home: Home, panel: tubecore.TopicPanel, mut v: ui.View<Msg>) {
+    let selected = v.style(key_material(true,true))
+    let idle = v.style(key_material(true,false))
+    let base = v.style(ui.Style { bg: .Some(ui.Theme.dark().bg), pad: ui.Insets.all(20.0) })
+    v.col("onboarding",ui.Box { h: .Fill, gap: 12.0, style: base }) { mut v =>
+        v.text("title",panel.labels[0].text,ui.StyleId.none())
+        v.text("subtitle",panel.labels[1].text,ui.StyleId.none())
+        v.scroll("presets",ui.Box { h: .Fill, gap: 6.0 }) { mut v =>
+            for button in panel.buttons {
+                let on = home.selected.contains(button.title)
+                let title = if on { "✓  ${button.title}" } else { button.title.clone() }
+                v.button_styled(button.title,title,if on { selected } else { idle },.Preset(button.title.clone()))
+            }
+        }
+        v.text("custom-title",panel.labels[3].text,ui.StyleId.none())
+        v.field("custom",panel.placeholder,home.custom,ui.FieldSpec {}) { move text => .Custom(text) }
+        v.text("help",panel.labels[4].text,ui.StyleId.none())
+        v.row("actions",ui.Box { gap: 12.0 }) { mut v =>
+            v.text("status",home.status,ui.StyleId.none())
+            for action in panel.actions {
+                if action.action != "commit" || home.valid {
+                    v.button(action.action,action.title,.Home(action.event.clone()))
+                }
+            }
+        }
+    }
+}
+
+fn draw_featured(s: State, mut v: ui.View<Msg>) {
+    v.scroll("featured",ui.Box { h: .Fill, gap: 10.0 }) { mut v =>
+        let index: u64 = 0
+        for group in s.home.shelves {
+            if group.identifier == "mix" {
+                v.text("header$index",group.title,ui.StyleId.none())
+            } else {
+                v.button("header$index",group.title,.Topic(group.title.clone()))
+            }
+            if group.placeholder { v.text("empty$index",group.message,ui.StyleId.none()) }
+            for tile in group.items {
+                let i = tile.queueIndex
+                draw_video(s,s.results[i],i,mut v)
+            }
+            index += 1
+        }
+    }
+}

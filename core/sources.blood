@@ -1,0 +1,277 @@
+namespace tubecore
+
+@derive(std.Json)
+pub struct DirectSource {
+    pub height: i64 = 0
+    pub audio: str
+    pub video: str = ""
+    pub cache: str = ""
+    pub back_cache: str = ""
+    pub ua: str = ""
+}
+
+@derive(std.Json)
+pub struct AudioSource { pub url: str }
+
+@derive(std.Json)
+pub struct PlaybackSources {
+    pub streams: Vec<str> = []
+    pub levels: Vec<Vec<Level>> = []
+    pub tracks: Map<str,DirectSource>
+    pub dubs: Map<str,AudioSource>
+    pub languages: Vec<str> = []
+    pub original: str
+}
+
+// Only URLs admitted by the extractor projection enter the
+// table. Reserve zero for missing URLs, including numeric extractor fields.
+priv fn source_id(address: str, mut urls: Vec<str>, mut ids: Map<str,u64>) -> u64 {
+    if address.is_empty() { return 0 }
+    let existing = ids.get(address) ?? 0
+    if existing != 0 { return existing }
+    let id = urls.len()
+    urls.push(address.clone())
+    ids.insert(address.clone(),id)
+    id
+}
+
+pub fn playback_sources(input: [u8], direct: bool) -> str {
+    let root = std.json.Value.parse_bytes(input) ?? return ""
+    let rows = root.get_view("formats") ?? return ""
+    if !rows.is_array() { return "" }
+    let formats: Vec<Format> = []
+    let urls: Vec<str> = [""]
+    let ids = Map.new<str,u64>()
+    let i: u64 = 0
+    while i < rows.len() {
+        let row = rows.at_view(i) ?? return ""
+        let url = source_id(field(row,"url"),mut urls,mut ids)
+        let manifest = source_id(field(row,"manifest_url"),mut urls,mut ids)
+        formats.push(format_row(row,url,manifest))
+        i += 1
+    }
+    let plan = resolve_media(formats,direct,field(root,"language"))
+    let result = PlaybackSources {
+        tracks: Map.new<str,DirectSource>(), dubs: Map.new<str,AudioSource>(), original: plan.original.clone()
+    }
+    for stream in plan.streams {
+        result.streams.push(urls[stream.url].clone())
+        result.levels.push(stream.levels.clone())
+    }
+    for track in plan.tracks {
+        let row = rows.at_view(track.index) ?? continue
+        let height = track.height
+        result.tracks.insert("$height",DirectSource {
+            height, audio: urls[plan.audio].clone(), video: urls[track.url].clone(),
+            cache: track.cache.clone(), back_cache: track.back_cache.clone(), ua: field(row,"ua")
+        })
+    }
+    for dub in plan.dubs {
+        result.languages.push(dub.language.clone())
+        result.dubs.insert(dub.language.clone(),AudioSource { url: urls[dub.url].clone() })
+    }
+    result.languages.sort()
+    std.json.encode(result)
+}
+
+@derive(std.Json)
+pub struct DecoderRequest {
+    pub source: DirectSource
+    pub languages: Vec<str>
+    pub dubs: Map<str,AudioSource>
+    pub preferred: str
+    pub original: str
+    pub position: f64
+}
+
+// Reuse output buffers briefly before allowing a larger pool during a
+// compositor stall. Both phases share one deadline.
+@derive(std.Json)
+pub struct RenderBudget {
+    pub steady: u64 = 3
+    pub burst: u64 = 6
+    pub reuse: f64 = 0.0015
+    pub deadline: f64 = 0.008
+    // A completed sample can wait across a missed 60 Hz presentation
+    // interval. A PiP handoff may also span a second compositor tick.
+    pub display: f64 = 0.03333333333333333
+    pub picture: f64 = 0.05
+    pub retry: f64 = 0.0005
+}
+
+@derive(std.Json)
+pub struct DecoderPlan {
+    pub muted: bool
+    pub budget: RenderBudget = RenderBudget {}
+    pub video: str
+    pub audio: str
+    pub options: Vec<Vec<str>>
+}
+
+// Use decimal seconds independently of the machine's locale. Round the whole
+// timestamp first so 1.9996 carries into the next second.
+priv fn start_position(position: f64) -> str {
+    let ms = std.f64.round(std.num.max(0.0,position)*1000.0).to_i64()
+    let fraction = ms%1000
+    let digits = if fraction < 10 { "00$fraction" } else if fraction < 100 { "0$fraction" } else { "$fraction" }
+    "${ms/1000}.$digits"
+}
+
+pub fn decoder_plan(request: DecoderRequest, muted: bool) -> DecoderPlan {
+    let source = request.source
+    let language = selected_language(request.languages,request.preferred,request.original,true)
+    let audio = request.dubs.get(language) ?? AudioSource { url: source.audio.clone() }
+    let options = decoder_options(source.height)
+    options.push(["user-agent",source.ua.clone()])
+    options.push(["start",start_position(request.position)])
+    options.push(["mute",if muted { "yes" } else { "no" }])
+    options.push(["demuxer-max-bytes",source.cache.clone()])
+    options.push(["demuxer-max-back-bytes",source.back_cache.clone()])
+    // One BGRA UHD frame takes roughly 32 MiB. Allow two extra buffers
+    // beyond steady state during compositor stalls at that resolution.
+    let budget = RenderBudget {}
+    if source.height >= 2160 { budget.burst = budget.steady+2 }
+    // At QHD retain one spare frame (~14 MiB) while the compositor catches up.
+    else if source.height >= 1440 { budget.burst = budget.steady+1 }
+    DecoderPlan { budget, muted, video: source.video.clone(), audio: audio.url.clone(), options }
+}
+
+// Platform parsers supply a normalized DNS name. Video and caption URLs have
+// distinct service boundaries, even when they came from the same metadata.
+pub fn playback_host(host: str, caption: bool) -> bool {
+    if host.is_empty() || host.starts_with(".") || host.contains("..") { return false }
+    if caption { return host == "youtube.com" || host.ends_with(".youtube.com") }
+    host.ends_with(".googlevideo.com")
+}
+
+// Native URL parsing supplies canonical components. Never send credentials,
+// fragment lists or the extractor's entire header collection to the decoder.
+pub fn playback_address(scheme: str, host: str, credentials: bool, caption: bool) -> bool {
+    scheme == "https" && !credentials && playback_host(host,caption)
+}
+
+@derive(std.Json)
+pub struct HeaderBinding { pub group: str, pub name: str, pub field: str }
+
+@derive(std.Json)
+pub struct SourceFields {
+    pub captions: Vec<str> = caption_sources()
+    pub values: Vec<str> = ["height","tbr","acodec","vcodec","ext","format_id","language",
+                            "language_preference","protocol","has_drm"]
+    pub addresses: Vec<str> = ["url","manifest_url"]
+    pub headers: Vec<HeaderBinding> = [HeaderBinding { group: "http_headers", name: "User-Agent", field: "ua" }]
+}
+
+priv fn safe_header(value: str) -> bool {
+    if value.is_empty() { return false }
+    for c in value.chars() {
+        if c < 32 || c == 127 { return false }
+    }
+    true
+}
+
+// Retain just the format scalars and the one allowed decoder header.
+// Reject a bad address independently so another format or manifest can win.
+pub fn extractor_sources(input: [u8], direct: bool) -> str {
+    let root = std.json.Value.parse_bytes(input) ?? return ""
+    let rows = root.get_view("formats") ?? return ""
+    if !rows.is_array() { return "" }
+    let keys = SourceFields {}
+    let body = r#"{"formats":["#
+    let i: u64 = 0
+    while i < rows.len() {
+        let row = rows.at_view(i) ?? return ""
+        i += 1
+        if !row.is_object() { continue }
+        if !body.ends_with("[") { body.push(",") }
+        body.push("{")
+        body.push(scalar_fields(row,keys.values))
+        for name in keys.addresses {
+            let address = field(row,name)
+            if !stream_address(address,false) { continue }
+            if !body.ends_with("{") { body.push(",") }
+            body.push(std.json.encode(name))
+            body.push(":")
+            body.push(std.json.encode(address))
+        }
+        for binding in keys.headers {
+            let headers = row.get_view(binding.group) ?? continue
+            let value = field(headers,binding.name)
+            if !safe_header(value) { continue }
+            if !body.ends_with("{") { body.push(",") }
+            body.push(std.json.encode(binding.field))
+            body.push(":")
+            body.push(std.json.encode(value))
+        }
+        body.push("}")
+    }
+    body.push(r#"],"language":"#)
+    body.push(std.json.encode(field(root,"language")))
+    body.push("}")
+    playback_sources(std.bytes.of_str(body),direct)
+}
+
+// A negative delay ends the wait. The caller owns the monotonic clock
+// and observes native availability on each attempt.
+priv fn retry_before(elapsed: f64, deadline: f64, closed: bool) -> f64 {
+    if closed || elapsed >= deadline { return -1.0 }
+    std.num.min(RenderBudget {}.retry,deadline-elapsed)
+}
+
+pub fn frame_retry(elapsed: f64, picture: bool, closed: bool) -> f64 {
+    let budget = RenderBudget {}
+    retry_before(elapsed,if picture { budget.picture } else { budget.deadline },closed)
+}
+
+pub fn display_retry(elapsed: f64, picture: bool, closed: bool) -> f64 {
+    if picture { return frame_retry(elapsed,true,closed) }
+    retry_before(elapsed,RenderBudget {}.display,closed)
+}
+
+pub fn frame_burst(elapsed: f64) -> bool {
+    elapsed >= RenderBudget {}.reuse
+}
+
+// Resolve the selected video and proposed soundtrack together. An explicit
+// switch cannot succeed by silently substituting the original language.
+@derive(std.Json)
+pub struct DecoderOpen {
+    pub attached: bool = false
+    pub playerMuted: bool = false
+    pub tracks: Map<str,DirectSource>
+    pub height: i64
+    pub state: AudioSession
+    pub languages: Vec<str>
+    pub dubs: Map<str,AudioSource>
+    pub original: str
+    pub position: f64
+}
+
+pub fn open_decoder(move request: DecoderOpen, muted: bool) -> Option<DecoderPlan> {
+    let source = request.tracks.get("${request.height}") ?? return .None
+    if source.height != request.height { return .None }
+    let audio = request.state
+    let preferred = if audio.staged { audio.requested.clone() } else { audio.preferred.clone() }
+    if audio.staged && !preferred.is_empty() {
+        if request.languages.len() < 2 || !request.languages.contains(preferred) { return .None }
+        let dub = request.dubs.get(preferred) ?? return .None
+        if dub.url.is_empty() { return .None }
+    }
+    let effective = if request.attached { request.playerMuted } else { muted }
+    .Some(decoder_plan(DecoderRequest {
+        source: source.clone(), preferred, languages: request.languages, dubs: request.dubs,
+        original: request.original, position: request.position
+    },effective))
+}
+
+// Direct streams allocate their own decoder raster. Adaptive sources supply
+// a decoded image, which may change shape during playback.
+@derive(std.Eq)
+pub enum FrameStorage { Reject, Reuse, Replace }
+
+pub fn frame_storage(direct: bool, width: i64, height: i64, allocated_w: i64, allocated_h: i64) -> FrameStorage {
+    if width <= 0 || height <= 0 { return .Reject }
+    if direct && (width > 7680 || height > 4320) { return .Reject }
+    if width == allocated_w && height == allocated_h { return .Reuse }
+    .Replace
+}

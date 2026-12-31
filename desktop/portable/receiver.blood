@@ -1,0 +1,199 @@
+namespace tubedesktop
+
+struct Receiver {
+    state: tubecore.StationState = tubecore.StationState {}
+    request: i64 = 0
+    cache: Map<str,Vec<Video>> = Map.new<str,Vec<Video>>()
+    pending: Option<tubecore.ShelfFetch> = .None
+    prompt: Option<tubecore.FeedDialog> = .None
+    selected: Vec<str> = []
+    custom: str = ""
+    configured: bool = false
+    dirty: bool = false
+    menu: bool = false
+    keys: Vec<tubecore.Command> = []
+    choices: Vec<tubecore.Command> = []
+    banner: str = ""
+    seed: u64 = 1
+}
+
+fn install_receiver(mut s: State, move saved: Vec<str>, seed: u64) {
+    s.tv.keys = tubecore.receiver_keys()
+    s.tv.configured = !saved.is_empty()
+    s.tv.seed = seed%2147483646+1
+    let installed = tubecore.station_session(tubecore.StationEvent {
+        state: tubecore.StationState {}, event: "install", feeds: tubecore.browser(false).channels, saved
+    })
+    s.tv.state = installed.state
+}
+
+fn receiver_event(mut s: State, event: str, value: i64) {
+    let input = tubecore.StationEvent {
+        state: s.tv.state.clone(), event: event.clone(), current: s.tv.request,
+        configured: s.tv.configured, sheet: s.tv.prompt is .Some(_),
+        channel: value, delta: value, failed: value != 0 && event == "advance",
+        count: s.station.order.len().to_i64(), currentVideoID: s.playing.clone()
+    }
+    if event == "feeds" {
+        let panel = s.tv.prompt.take() ?? return
+        input.mode = panel.mode
+        input.selected = s.tv.selected.clone()
+        input.text = s.tv.custom.clone()
+        input.accepted = value != 0
+    }
+    let update = tubecore.station_session(move input)
+    if event == "menu" {
+        s.tv.menu = !s.tv.menu
+        s.tv.choices = update.plan.choices
+        return
+    }
+    apply_receiver(mut s,move update,[])
+}
+
+fn receive_station(mut s: State, move reply: ShelfReply) {
+    let start = tubecore.station_session(tubecore.StationEvent {
+        state: s.tv.state.clone(), event: "received", token: reply.token, current: s.tv.request
+    })
+    if !start.commands.contains("rotate") { return }
+    let videos: Vec<Video> = []
+    let ids: Vec<str> = []
+    for row in tubecore.station_videos(std.bytes.of_str(reply.uploads)) {
+        ids.push(row.id.clone())
+        videos.push(video_from_row(row.clone()))
+    }
+    let order = shuffled_ids(mut s.tv.seed,move ids,"")
+    let update = tubecore.resolve_rotation(move start,move order)
+    apply_receiver(mut s,move update,move videos)
+}
+
+priv fn apply_receiver(mut s: State, move update: tubecore.StationTransition, move videos: Vec<Video>) {
+    s.tv.menu = false
+    for op in update.commands {
+        match op {
+            "save" => { s.tv.dirty = true; s.tv.configured = true }
+            "stop" | "detach" => {
+                s.station.active = false
+                s.watching = .None
+                s.command = .Some(.Retune)
+            }
+            "bind" => {
+                s.tv.state = update.state.clone()
+                s.tv.request = update.request
+                if !s.tv.state.active { s.tv.pending = .None }
+            }
+            "dropDeck" => s.station = Station {}
+            "announce" => s.tv.banner = update.plan.banner.clone()
+            "headline" => s.status = update.plan.title.clone()
+            "prompt" => {
+                let dialog = update.dialogs.pop() ?? return
+                s.tv.selected = []
+                for key in dialog.buttons { if key.selected { s.tv.selected.push(key.title.clone()) } }
+                s.tv.custom = dialog.text.clone()
+                s.tv.prompt = .Some(move dialog)
+            }
+            "fetch" => s.tv.pending = .Some(tubecore.ShelfFetch {
+                token: update.request, index: 0, station: true, creators: false, extract: update.plan.extract.clone()
+            })
+            "cache" => {
+                let _ = s.tv.cache.remove(update.plan.evict)
+                let _ = s.tv.cache.insert(update.plan.query.clone(),videos.clone())
+                s.station = Station { videos: videos.clone(), order: update.order.clone() }
+            }
+            "reuse" | "shuffle" => {
+                let deck = s.tv.cache.get_cloned(update.plan.query) ?? return
+                let ids: Vec<str> = []
+                for video in deck { ids.push(video.id.clone()) }
+                let order = shuffled_ids(mut s.tv.seed,move ids,update.avoidFirst)
+                s.station = Station { videos: deck, order }
+            }
+            "play" => {
+                if update.playback.slot < 0 || update.playback.slot.to_u64() >= s.station.order.len() { return }
+                s.station.slot = update.playback.slot.to_u64()
+                s.station.active = true
+                play_slot(mut s)
+            }
+            "flush" => s.tv.cache = Map.new<str,Vec<Video>>()
+            "leaveStation" => {
+                s.tv.banner = ""
+                s.tv.prompt = .None
+                s.station.active = false
+            }
+            _ => {}
+        }
+    }
+}
+
+fn restore_channels(path: str) -> Vec<str> needs { std.sys.Fs } {
+    if path.is_empty() { return [] }
+    let text = std.sys.Fs.read_text(path) ?? return []
+    let names = std.json.decode<Vec<str>>(text) ?? return []
+    if names.is_empty() || !tubecore.feeds(names,"",true).valid { return [] }
+    names
+}
+
+fn persist_channels(mut s: State, path: str) needs { std.sys.Fs } {
+    if !s.tv.dirty { return }
+    s.tv.dirty = false
+    if path.is_empty() { s.home.warning = "Channels are only available this session"; return }
+    std.sys.Fs.write_atomic(path,std.json.encode(s.tv.state.channels)) ?? {
+        s.home.warning = "Unable to save TV channels"
+    }
+}
+
+fn toggle_feed(mut tv: Receiver, name: str) {
+    let dialog = tv.prompt.take() ?? return
+    let choices: Vec<str> = []
+    for key in dialog.buttons {
+        if tv.selected.contains(key.title) != (name == key.title) { choices.push(key.title.clone()) }
+    }
+    tv.selected = move choices
+    tv.prompt = .Some(move dialog)
+}
+
+fn draw_feed(tv: Receiver, dialog: tubecore.FeedDialog, mut v: ui.View<Msg>) {
+    let active = v.style(key_material(true,true))
+    let idle = v.style(key_material(true,false))
+    let base = v.style(ui.Style { bg: .Some(ui.Theme.dark().bg), pad: ui.Insets.all(20.0) })
+    v.col("tv-feeds",ui.Box { style: base, gap: 12.0, h: .Fill }) { mut v =>
+        v.text("title",dialog.title,ui.StyleId.none())
+        v.text("help",dialog.help,ui.StyleId.none())
+        for key in dialog.buttons {
+            let on = tv.selected.contains(key.title)
+            v.button_styled(key.title,key.title,if on { active } else { idle },.Feed(key.title.clone()))
+        }
+        v.field("topics",dialog.placeholder,tv.custom,ui.FieldSpec {}) { move text => .FeedText(text) }
+        v.row("actions",ui.Box { gap: 8.0 }) { mut v =>
+            v.button_styled("save",dialog.accept,active,.TV("feeds",1))
+            v.button_styled("cancel",dialog.cancel,idle,.TV("feeds",0))
+        }
+    }
+}
+
+fn draw_receiver(s: State, mut v: ui.View<Msg>) {
+    let standard = v.style(key_material(false,false))
+    let active = v.style(key_material(true,true))
+    v.row("receiver",ui.Box { gap: 8.0 }) { mut v =>
+        for key in s.tv.keys {
+            let event = match key.action {
+                "step" => "step"
+                "list" => "menu"
+                "add" => "addFeed"
+                "edit" => "editFeeds"
+                _ => continue
+            }
+            let dial = event == "menu"
+            let title = if dial { s.tv.banner.clone() } else { key.title.clone() }
+            v.button_styled("${key.action}${key.tag}",title,if dial { active } else { standard },.TV(event,key.tag))
+        }
+        v.button_styled("off","TV Off",standard,.Control(.Stop))
+    }
+    if s.tv.menu {
+        v.scroll("channels",ui.Box { h: .Fill, gap: 6.0 }) { mut v =>
+            for ch in s.tv.choices {
+                if ch.action == "separator" { continue }
+                let event = if ch.action == "add" { "addFeed" } else { "tune" }
+                v.button_styled("${ch.action}${ch.tag}",ch.title,if ch.selected { active } else { standard },.TV(event,ch.tag))
+            }
+        }
+    }
+}

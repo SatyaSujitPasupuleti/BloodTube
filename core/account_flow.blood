@@ -1,0 +1,284 @@
+namespace tubecore
+
+// No credentials, redirect values, page tokens or profile fields belong to
+// the portable session. The host retains them for the current native task.
+@derive(std.Json)
+pub struct AccountSession {
+    pub presentation: u64 = 0
+    pub serial: u64 = 0
+    pub waiting: bool = false
+    pub rows: u64 = 0
+    pub phase: str = "idle"
+    pub offered: Vec<str> = []
+    pub youtube: bool = false
+}
+
+@derive(std.Json)
+pub struct AccountInput {
+    pub replyTo: i64 = -1
+    pub hasClient: bool = true
+    pub state: AccountSession = AccountSession {}
+    pub event: str
+    pub choice: i64 = -1
+    pub requestPhase: str = ""
+    pub serial: u64 = 0
+    pub row: i64 = -1
+    pub succeeded: bool = true
+    pub loaded: bool = false
+    pub configured: bool = false
+    pub valid: bool = false
+    pub signedIn: bool = false
+    pub connected: bool = false
+    pub changed: bool = true
+    pub more: bool = false
+    pub count: u64 = 0
+    pub facts: AccountEvent = AccountEvent { event: "" }
+}
+
+@derive(std.Json)
+pub struct FormBinding {
+    pub name: str
+    pub source: str
+    pub key: str
+}
+
+@derive(std.Json)
+pub struct AccountRequest {
+    pub command: str
+    pub form: Vec<FormBinding> = []
+    pub refreshSource: str = ""
+    pub pageSource: str = ""
+    pub endpoint: str
+    pub method: str = "GET"
+    pub grant: str = ""
+    pub pageKey: str = ""
+    pub query: Vec<SubscriptionFields> = []
+    pub contentType: str = ""
+    pub authorization: str = ""
+}
+
+@derive(std.Json)
+pub struct AccountResult {
+    pub commands: Vec<str> = []
+    pub reply: str = ""
+    pub progress: Vec<AccountStep> = []
+    pub request: Vec<AccountRequest> = []
+    pub payload: str = ""
+    pub row: i64 = -1
+    pub state: AccountSession
+    pub action: str = "ignore"
+    pub keepRefresh: bool = false
+    pub dialog: Vec<AccountMenu> = []
+    pub error: Vec<AccountStep> = []
+}
+
+priv fn account_failure(step: AccountStep) -> AccountResult {
+    AccountResult { state: AccountSession { phase: "done" }, action: "error", error: [step.clone()] }
+}
+
+priv fn account_next(phase: str, action: str, youtube: bool) -> AccountResult {
+    AccountResult { state: AccountSession { phase: phase.clone(), youtube }, action: action.clone() }
+}
+
+priv fn subscription_actions(more: bool) -> Vec<str> {
+    let choices: Vec<str> = ["browse","done"]
+    if more { choices.push("next") }
+    choices
+}
+
+// Only the host can supply credentials. A request specifies which native
+// binding to use and where to send it, never the credential itself.
+priv fn account_request(action: str, keep: bool) -> Option<AccountRequest> {
+    let policy = account_policy()
+    if action == "exchange" || action == "refresh" {
+        let form: Vec<FormBinding> = [
+            FormBinding { name: "client_id", source: "client", key: "client_id" },
+            FormBinding { name: "client_secret", source: "client", key: "client_secret" },
+            FormBinding { name: "grant_type", source: "request", key: "grant" }
+        ]
+        if action == "exchange" {
+            for key in ["code","redirect_uri","code_verifier"] {
+                form.push(FormBinding { name: key.clone(), source: "local", key: key.clone() })
+            }
+        } else {
+            form.push(FormBinding { name: "refresh_token", source: "stored", key: "refresh" })
+        }
+        return .Some(AccountRequest {
+            command: action.clone(), form, endpoint: policy.token, method: "POST", contentType: "application/x-www-form-urlencoded",
+            grant: if action == "exchange" { "authorization_code" } else { "refresh_token" }
+        })
+    }
+    if action == "profile" {
+        return .Some(AccountRequest {
+            command: if keep { "storedProfile" } else { "newProfile" }
+            refreshSource: if keep { "stored" } else { "local" }
+            endpoint: policy.profile, authorization: "Bearer "
+        })
+    }
+    if action == "channels" || action == "next" {
+        return .Some(AccountRequest {
+            command: action.clone(), pageSource: if action == "next" { "more" } else { "" }
+            endpoint: policy.subscriptions, authorization: "Bearer ", query: [policy.query],
+            pageKey: if action == "next" { "pageToken" } else { "" }
+        })
+    }
+    .None
+}
+
+pub fn account_flow(input: AccountInput) -> AccountResult {
+    if input.replyTo >= 0 && input.replyTo.to_u64() != input.state.presentation {
+        return AccountResult { state: input.state.clone() }
+    }
+    let plan = account_plan(input)
+    plan.state.presentation = input.state.presentation
+    if !plan.request.is_empty() {
+        if plan.action == "profile" { plan.commands.push("access") }
+        plan.commands.push(plan.request[0].command.clone())
+        return plan
+    }
+    match plan.action {
+        "ignore" => {}
+        "error" => {
+            plan.reply = "acknowledge"
+            plan.commands.push("error")
+        }
+        "picker" | "menu" => {
+            plan.reply = "choose"
+            plan.commands.push(plan.action.clone())
+        }
+        "login" | "connect" => {
+            plan.progress.push(account_step(AccountEvent { event: "wait" }))
+            plan.commands.push("authorize")
+        }
+        "browse" | "console" => plan.commands = [plan.action.clone(),"finish"]
+        "decode" => plan.commands.push(match plan.payload {
+            "tokens" => "readTokens"
+            "profile" => "readProfile"
+            "channels" => "readChannels"
+            _ => return plan
+        })
+        "saveAccount" | "saveClient" => plan.commands.push("store")
+        _ => plan.commands.push(plan.action.clone())
+    }
+    if !plan.reply.is_empty() { plan.state.presentation += 1 }
+    plan
+}
+
+priv fn account_plan(input: AccountInput) -> AccountResult {
+    let plan = account_transition(input)
+    if !input.hasClient && (plan.action == "exchange" || plan.action == "refresh" || plan.action == "logout") {
+        let failure = account_failure(account_step(AccountEvent {
+            event: if plan.action == "logout" { "removeAccount" } else { "invalidAccount" }
+        }))
+        failure.state.serial = input.state.serial
+        return failure
+    }
+    if plan.action == "ignore" { return plan }
+    plan.state.serial = input.state.serial
+    plan.state.waiting = false
+    let request = account_request(plan.action,plan.keepRefresh) ?? return plan
+    plan.state.serial += 1
+    plan.state.waiting = true
+    plan.request.push(request)
+    plan
+}
+
+priv fn account_transition(input: AccountInput) -> AccountResult {
+    let state = input.state
+    let phase = state.phase
+    let event = input.event
+    let ignore = AccountResult { state: state.clone() }
+    if event == "close" || (event == "acknowledge" && phase == "done") {
+        return account_next("done","finish",false)
+    }
+    if phase == "done" { return ignore }
+    if event == "missingField" && (phase == "browser" || (phase == "tokens" && state.waiting)) {
+        return account_failure(account_step(AccountEvent { event: "missingField" }))
+    }
+    if event == "response" {
+        if !state.waiting || input.serial != state.serial || input.requestPhase != phase || (phase != "tokens" && phase != "profile" && phase != "channels") { return ignore }
+        let step = account_step(AccountEvent { event: "response", status: input.facts.status })
+        if step.action == "error" { return account_failure(step) }
+        return AccountResult { state: state.clone(), action: "decode", payload: phase.clone() }
+    }
+    if state.waiting && (event == "tokens" || event == "profile" || event == "channels") { return ignore }
+    if event == "stored" && !input.succeeded {
+        let failure = match phase {
+            "savingClient" => "saveClient"
+            "savingAccount" => "saveAccount"
+            "removingClient" => "removeClient"
+            "removingAccount" => "removeAccount"
+            _ => return ignore
+        }
+        return account_failure(account_step(AccountEvent { event: failure }))
+    }
+    if event == "stored" && (phase == "removingAccount" || phase == "removingClient") {
+        return account_next("done","finish",false)
+    }
+    if (phase == "browser" && (event == "listen" || event == "browser")) ||
+       (phase == "tokens" && event == "invalidAccount") {
+        return account_failure(account_step(AccountEvent { event: event.clone() }))
+    }
+    if event == "cancel" { return account_next("done","finish",false) }
+    if event == "open" && phase == "idle" {
+        if !input.loaded { return account_failure(account_step(AccountEvent { event: "loadAccount" })) }
+        if input.configured && !input.valid { return account_failure(account_step(AccountEvent { event: "invalidAccount" })) }
+        let menu = account_menu(AccountState { configured: input.configured, signedIn: input.signedIn, connected: input.connected })
+        return AccountResult { state: AccountSession { phase: "menu", offered: menu.actions.clone() },
+            action: "menu", dialog: [menu] }
+    }
+    if event == "choose" && (phase == "menu" || phase == "picker") {
+        if input.choice < 0 || input.choice.to_u64() >= state.offered.len() {
+            return account_next("done","finish",false)
+        }
+        let choice = state.offered[input.choice.to_u64()]
+        return match choice {
+            "login" | "connect" => account_next("browser",choice,choice == "connect")
+            "subscriptions" => account_next("tokens","refresh",true)
+            "import" => account_next("file","import",false)
+            "forget" => account_next("removingClient","forget",false)
+            "logout" => account_next("removingAccount","logout",false)
+            "console" => account_next("done",choice,false)
+            "browse" => {
+                if input.row < 0 || input.row.to_u64() >= state.rows { return account_next("done","finish",false) }
+                let result = account_next("done","browse",false)
+                result.row = input.row
+                result
+            }
+            "next" => account_next("channels","next",true)
+            _ => account_next("done","finish",false)
+        }
+    }
+    if event == "imported" && phase == "file" {
+        if !input.valid { return account_failure(account_step(AccountEvent { event: "invalidClient" })) }
+        return account_next("savingClient","saveClient",false)
+    }
+    if event == "stored" && phase == "savingClient" { return account_next("idle","reload",false) }
+    if event == "stored" && phase == "savingAccount" {
+        if state.youtube { return account_next("channels","channels",true) }
+        return account_next("idle","reload",false)
+    }
+    if event == "channels" && phase == "channels" {
+        if input.count == 0 { return account_failure(account_step(AccountEvent { event: "empty" })) }
+        let offered = subscription_actions(input.more)
+        return AccountResult { state: AccountSession { phase: "picker", offered, youtube: true, rows: input.count }, action: "picker" }
+    }
+    if (phase == "browser" && event == "callback") ||
+       (phase == "tokens" && event == "tokens") || (phase == "profile" && event == "profile") {
+        let facts = input.facts.clone()
+        facts.event = event.clone()
+        facts.youtube = state.youtube
+        let step = account_step(facts)
+        if step.action == "error" { return account_failure(step) }
+        if step.action == "exchange" { return account_next("tokens","exchange",state.youtube) }
+        if step.action == "profile" {
+            let result = account_next("profile","profile",state.youtube)
+            result.keepRefresh = step.keepRefresh
+            return result
+        }
+        if input.changed { return account_next("savingAccount","saveAccount",state.youtube) }
+        if step.action == "channels" { return account_next("channels","channels",true) }
+        return account_next("idle","reload",false)
+    }
+    ignore
+}

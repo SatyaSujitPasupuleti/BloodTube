@@ -1,0 +1,110 @@
+namespace tubecore
+
+// Only these scalar fields can cross the persistence boundary. Re-project
+// existing entries too, including libraries created by older clients.
+pub fn library_fields(channels: bool) -> Vec<str> {
+    if channels { ["id","channel","channel_id"] }
+    else { ["id","title","channel","channel_id","duration","view_count"] }
+}
+
+priv fn stored_entry(item: std.json.Value, keys: [str]) -> str {
+    let result = "{"
+    result.push(scalar_fields(item,keys))
+    result.push("}")
+    result
+}
+
+// Keep each platform's video handles in place. A shared edit selects
+// the entries to retain, including how history promotes repeat plays.
+pub struct LibraryOrder {
+    pub insert: bool
+    pub keep: Vec<u64> = []
+}
+
+pub fn library_order(library: str, id: str, previous: Vec<str>) -> Option<LibraryOrder> {
+    let key = library_identity(library)
+    if key.is_empty() { return .None }
+    let bytes = std.bytes.of_str(id)
+    if key == "channel_id" {
+        if !channel_id(bytes) { return .None }
+    } else if !video_id(bytes) { return .None }
+    let changes: [i64; 3] = [0; 3]
+    record(if previous.contains(id) { 0 } else { -1 },library == "History",mut changes)
+    let result = LibraryOrder { insert: changes[1] == 1 }
+    let count = changes[1]
+    let i: u64 = 0
+    for entry in previous {
+        if changes[2] > 0 && count >= changes[2] { break }
+        if entry != id {
+            result.keep.push(i)
+            count += 1
+        }
+        i += 1
+    }
+    .Some(move result)
+}
+
+// An empty response means no write. The JSON array [] means remove the
+// last saved entry. History promotes matches instead of toggling them.
+pub fn edit_library(input: [u8]) -> str {
+    let root = std.json.Value.parse_bytes(input) ?? return ""
+    let library = field(root,"library")
+    let incoming = root.get_view("item") ?? return ""
+    let previous = root.get_view("previous") ?? return ""
+    if !previous.is_array() { return "" }
+    let key = library_identity(library)
+    if key.is_empty() { return "" }
+    let ids: Vec<str> = []
+    while ids.len() < previous.len() {
+        let entry = previous.at_view(ids.len()) ?? return ""
+        ids.push(field(entry,key))
+    }
+    let order = library_order(library,field(incoming,key),ids) ?? return ""
+    let keys = library_fields(key == "channel_id")
+    let result = "["
+    if order.insert { result.push(stored_entry(incoming,keys)) }
+    for index in order.keep {
+        let entry = previous.at_view(index) ?? return ""
+        if result.len() > 1 { result.push(",") }
+        result.push(stored_entry(entry,keys))
+    }
+    result.push("]")
+    result
+}
+
+@derive(std.Json)
+pub struct LibraryIndex {
+    pub title: str = "☆ Favorite"
+    pub ids: Vec<str> = []
+    pub contains: bool = false
+}
+
+// Page badges and single-item controls use the same identity as library edits.
+pub fn library_index(input: [u8]) -> LibraryIndex {
+    let root = std.json.Value.parse_bytes(input) ?? return LibraryIndex {}
+    let previous = root.get_view("previous") ?? return LibraryIndex {}
+    let key = library_identity(field(root,"library"))
+    let item = root.get_view("item") ?? return LibraryIndex {}
+    index_entries(previous,key,field(item,key))
+}
+
+priv fn index_entries(previous: std.json.Value, key: str, target: str) -> LibraryIndex {
+    let result = LibraryIndex {}
+    if !previous.is_array() || key.is_empty() { return result }
+    let i: u64 = 0
+    while i < previous.len() {
+        i += 1
+        let row = previous.at_view(i-1) ?? continue
+        let id = field(row,key)
+        if id.is_empty() { continue }
+        if id == target { result.contains = true; result.title = "★ Favorite" }
+        result.ids.push(id)
+    }
+    result
+}
+
+priv fn library_identity(library: str) -> str {
+    if library == "BoxSets" { "channel_id" }
+    else if library == "Saved" || library == "History" { "id" }
+    else { "" }
+}

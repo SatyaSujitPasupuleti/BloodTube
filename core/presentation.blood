@@ -1,0 +1,46 @@
+namespace tubecore
+
+// Each transition changes only the named views. In particular, returning to
+// browsing during PiP must leave the decoder and transport state intact.
+@derive(std.Json)
+pub struct ControlChange {
+    pub hide: Vec<str> = []
+    pub show: Vec<str> = []
+    pub disable: Vec<str> = []
+    pub enable: Vec<str> = []
+}
+
+@derive(std.Json)
+pub struct Presentation {
+    pub initial: ControlChange = ControlChange { hide: ["player","topShade","bottomShade","surface","banner","receiver"] }
+    pub browser: ControlChange = ControlChange { hide: ["player"], show: ["tabs","browser","nav"] }
+    pub player: ControlChange = ControlChange { hide: ["tabs","nav","browser"], show: ["player"] }
+    pub tuning: ControlChange = ControlChange { hide: ["nav","browser"], show: ["player","banner"],
+        disable: ["previous","next","quality"] }
+    pub lost: ControlChange = ControlChange { show: ["banner"], disable: ["next","previous"] }
+    pub station: ControlChange = ControlChange { show: ["banner"] }
+    pub tuned: ControlChange = ControlChange { hide: ["banner"] }
+    pub leaveStation: ControlChange = ControlChange { hide: ["receiver","banner"] }
+    pub adaptive: ControlChange = ControlChange { hide: ["surface"], show: ["media"] }
+    pub direct: ControlChange = ControlChange { hide: ["media"],
+        show: ["surface","play","mute","picture","timeline","elapsed"] }
+    pub opening: ControlChange = ControlChange { disable: ["details"] }
+    pub loading: ControlChange = ControlChange { disable: ["author","quality"] }
+    pub metadata: ControlChange = ControlChange { enable: ["details"] }
+    pub exhausted: ControlChange = ControlChange { disable: ["quality"] }
+}
+
+// Browsing can coexist with an active video in PiP. Never take the tabs
+// away from the browser when a detached player's window is resized.
+pub fn surface_change(receiver: bool, browsing: bool) -> ControlChange {
+    let change = ControlChange {}
+    if receiver {
+        change.hide = control_groups().hideInReceiver
+        change.show = ["receiver","bottomShade"]
+        if !browsing { change.show.push("tabs") }
+    } else {
+        change.hide.push("receiver")
+        if !browsing { change.hide.push("tabs") }
+    }
+    change
+}

@@ -1,0 +1,121 @@
+namespace tubecore
+
+// Engine adapters report observations. The core chooses the next transition
+// without retaining player handles or reading a wall clock.
+@derive(Copy)
+pub struct PlaybackSample {
+    pub direct: bool = false
+    pub live: bool = false
+    pub started: bool = false
+    pub allowed: bool = true
+    pub paused: bool = false
+    pub ended: bool = false
+    pub failed: bool = false
+    pub frames: bool = false
+    pub elapsed: f64 = 0.0
+    pub position: f64 = 0.0
+    pub height: i64 = 0
+}
+
+pub enum PlaybackAction {
+    Wait, Hold, Pause, Ready, Fallback, Retry, Interrupted, Advance, Skip
+}
+
+pub fn playback_tick(s: PlaybackSample) -> PlaybackAction {
+    if s.direct {
+        if s.live && s.started && s.ended { return .Advance }
+        if expired(true, !s.started && !s.frames, s.elapsed) { return .Fallback }
+        if s.frames { return .Ready }
+        return .Wait
+    }
+    if !s.allowed { return .Pause }
+    if s.paused && !s.failed { return .Hold }
+    if s.failed || expired(false, !s.started, s.elapsed) {
+        if !s.started { return .Retry }
+        if s.live { return .Skip }
+        return .Interrupted
+    }
+    if s.position < 0.4 || s.height == 0 { .Wait } else { .Ready }
+}
+
+// A radio-style lineup wraps by reshuffling. Ordinary queues never wrap.
+pub enum QueueAction { Stay, Beep, Select(i64), Reshuffle }
+
+pub fn move_queue(index: i64, count: i64, delta: i64, live: bool) -> QueueAction {
+    if live {
+        if count <= 0 { return .Stay }
+        let next = index + delta
+        if next >= count { return .Reshuffle }
+        return .Select(if next < 0 { 0 } else { next })
+    }
+    let next = advance(index, count, delta)
+    if next < 0 { .Beep } else { .Select(next) }
+}
+
+pub enum Candidate { Open, SkipStationItem, Exhausted }
+pub fn candidate(index: i64, count: i64, live: bool) -> Candidate {
+    if index >= 0 && index < count { return .Open }
+    if live { .SkipStationItem } else { .Exhausted }
+}
+
+pub fn queue_buttons(index: i64, count: i64, live: bool, mut enabled: [i64]) {
+    if enabled.len() < 2 { return }
+    enabled[0] = if index > 0 && index < count { 1 } else { 0 }
+    enabled[1] = if live || (index >= 0 && index + 1 < count) { 1 } else { 0 }
+}
+
+// PiP initiation, retries and handoff share the same policy for both decoders.
+pub enum Leave { Stay, StopTV, DismissInspector, StopVideo, Float }
+pub fn leave(starting: bool, live: bool, pip_button: bool, hidden: bool, source: bool, loading: bool) -> Leave {
+    if starting { return .Stay }
+    if live && !pip_button { return .StopTV }
+    if hidden { return .DismissInspector }
+    if !source && !loading { return .StopVideo }
+    .Float
+}
+
+pub enum StartPicture { Ignore, Start, Retry, Fail }
+pub fn start_picture(current: bool, possible: bool, ready: bool, remaining: i64) -> StartPicture {
+    if !current { return .Ignore }
+    if possible && (ready || remaining < 4) { return .Start }
+    if remaining <= 0 { .Fail } else { .Retry }
+}
+
+pub enum Handoff { None, DiscardChannel, Tune, Play }
+pub fn handoff(channel: bool, video: bool, section: i64) -> Handoff {
+    if channel {
+        if section == 7 { return .Tune }
+        return .DiscardChannel
+    }
+    if video { .Play } else { .None }
+}
+
+pub fn elapsed(position: i64, length: i64, ready: bool, seekable: bool) -> str {
+    if !ready { return "—:——" }
+    if !seekable { return "LIVE" }
+    let p = if position < 0 { 0 } else { position }
+    "${p/60}:${pair(p%60)} / ${length/60}:${pair(length%60)}"
+}
+
+pub enum Destination { Stay, Browser, Picture(Surface) }
+pub struct Departure {
+    pub end_station: bool
+    pub close_details: bool
+    pub destination: Destination
+}
+
+// Decide both the cleanup order and the destination from the same observation.
+// A toolbar PiP request leaves the station but keeps its current program.
+pub fn departure(starting: bool, live: bool, button: bool, hidden: bool, loading: bool,
+                 surface: PlaybackSurface) -> Departure {
+    let action = leave(starting,live,button,hidden,surface.movie || surface.player,loading)
+    let cleanup = !(action is .Stay) && !(action is .StopTV)
+    let destination: Destination = match action {
+        .Stay => .Stay
+        .DismissInspector => .Stay
+        .StopTV => .Browser
+        .StopVideo => .Browser
+        .Float => .Picture(picture(surface))
+    }
+    Departure { end_station: cleanup && live, close_details: cleanup, destination }
+}

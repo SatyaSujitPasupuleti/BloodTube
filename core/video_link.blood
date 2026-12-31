@@ -1,0 +1,93 @@
+namespace tubecore
+
+// Recognize only the URL forms the player understands. Never forward a
+// pasted URL to the extractor. An unrecognized value remains search text.
+priv fn hex_digit(byte: u8) -> Option<u8> {
+    if byte >= 48 && byte <= 57 { return .Some(byte-48) }
+    if byte >= 65 && byte <= 70 { return .Some(byte-55) }
+    if byte >= 97 && byte <= 102 { return .Some(byte-87) }
+    .None
+}
+
+priv fn unescape_component(text: str) -> Option<str> {
+    if !text.contains("%") { return .Some(text.clone()) }
+    let bytes: Vec<u8> = []
+    let i: u64 = 0
+    while i < text.len() {
+        if text.byte(i) == 37 {
+            if i+2 >= text.len() { return .None }
+            let a = hex_digit(text.byte(i+1)) ?? return .None
+            let b = hex_digit(text.byte(i+2)) ?? return .None
+            bytes.push(a*16+b)
+            i += 3
+        } else {
+            bytes.push(text.byte(i))
+            i += 1
+        }
+    }
+    let result = std.text.from_utf8(bytes) ?? return .None
+    .Some(move result)
+}
+
+pub fn pasted_video(text: str) -> str {
+    let url = text.trim()
+    if !url.starts_with("https://") { return "" }
+    let end = url.find("#") ?? url.len()
+    let base = url[8..end]
+    let question = base.find("?") ?? base.len()
+    let address = base[0..question]
+    let slash = address.find("/") ?? address.len()
+    let authority = std.text.lower(address[0..slash])
+    let host = dns_host(authority)
+    if host.is_empty() { return "" }
+    let path = unescape_component(address[slash..address.len()].clone()) ?? return ""
+    let last = ""
+    for component in path.split("/") {
+        if !component.is_empty() { last = component.clone() }
+    }
+    let video = ""
+    if question < base.len() {
+        for item in base[question+1..base.len()].clone().split("&") {
+            let equal = item.find("=") ?? item.len()
+            let key = unescape_component(item[0..equal].clone()) ?? return ""
+            if key != "v" { continue }
+            if equal < item.len() { video = unescape_component(item[equal+1..item.len()].clone()) ?? return "" }
+            break
+        }
+    }
+    submit(SearchInput { text: url, host, path, last, video, section: 3, history: false },false).play
+}
+
+// Both public links and signed stream URLs accept DNS authorities only.
+// Decode path/query components independently, never the authority itself.
+priv fn dns_host(authority: str) -> str {
+    let host = if authority.ends_with(":443") { authority[0..authority.len()-4].clone() } else { authority.clone() }
+    if host.is_empty() || host.len() > 253 { return "" }
+    for label in host.split(".") {
+        if label.is_empty() || label.len() > 63 || label.starts_with("-") || label.ends_with("-") { return "" }
+        for c in label.chars() {
+            if (c < 97 || c > 122) && (c < 48 || c > 57) && c != 45 { return "" }
+        }
+    }
+    host
+}
+
+// Keep signed bytes unchanged. A source must have an absolute HTTPS
+// address, no credentials and a host inside the selected service.
+fn stream_address(url: str, caption: bool) -> bool {
+    if !url.starts_with("https://") { return false }
+    let end = url.find_from("/",8) ?? return false
+    let host = dns_host(std.text.lower(url[8..end]))
+    if !playback_address("https",host,false,caption) { return false }
+    let i = end
+    while i < url.len() {
+        let c = url.byte(i)
+        if c <= 32 || c >= 127 || c == 92 || c == 35 { return false }
+        if c == 37 {
+            if i+2 >= url.len() || hex_digit(url.byte(i+1)) is .None || hex_digit(url.byte(i+2)) is .None { return false }
+            i += 2
+        }
+        i += 1
+    }
+    true
+}

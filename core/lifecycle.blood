@@ -1,0 +1,458 @@
+namespace tubecore
+
+// Handles stay on the UI thread. Commit the next state before running commands
+// because stopping native PiP can synchronously deliver another event.
+@derive(std.Json)
+pub struct WindowSession {
+    // The player view survives video replacement. Its callbacks must not
+    // operate on a separately owned sample panel or the fallback window.
+    pub owner: str = ""
+    pub miniWidth: f64 = 0.0
+    pub closed: bool = false
+    pub visibilityMask: i64 = 0
+    pub generation: i64 = 0
+    pub remaining: i64 = 0
+    pub watchdog: bool = false
+    pub picture: PictureState = PictureState {}
+    pub pendingProgram: StationProgram = StationProgram {}
+    pub pending: PendingNavigation = PendingNavigation {}
+}
+
+@derive(std.Json)
+pub struct PanelObservation {
+    pub token: i64 = 0
+    pub matches: bool = false
+    pub active: bool = false
+    pub possible: bool = false
+    pub decoded: bool = false
+    pub captioned: bool = false
+    pub canvas: bool = false
+}
+
+@derive(std.Json)
+pub struct WindowEvent {
+    pub source: str = ""
+    pub attached: bool = true
+    pub width: f64 = 0.0
+    pub request: i64 = 0
+    pub ownerMatches: bool = true
+    pub failure: str = ""
+    pub visibilityCode: i64 = -1
+    pub state: WindowSession = WindowSession {}
+    pub event: str
+    pub panel: PanelObservation = PanelObservation {}
+    pub section: i64 = 0
+    pub channel: i64 = 0
+    pub browsing: bool = false
+    pub cinema: bool = false
+    pub direct: bool = false
+    pub live: bool = false
+    pub loading: bool = false
+    pub system: bool = false
+    pub supported: bool = false
+    pub player: bool = false
+    pub ready: bool = false
+    pub currentVideo: bool = false
+    pub hasMini: bool = false
+}
+
+@derive(std.Json)
+pub struct WindowPlan {
+    pub useSystemPicture: bool = false
+    pub resumeProgram: StationProgram = StationProgram {}
+    pub binding: Vec<str> = []
+    pub request: i64 = 0
+    pub restored: bool = false
+    pub failure: str = ""
+    pub state: WindowSession
+    pub commands: Vec<str> = []
+    pub channel: i64 = 0
+    pub library: str = ""
+    pub delayMS: i64 = 0
+}
+
+priv fn window_navigation(mut plan: WindowPlan, intent: NavigationIntent, section: i64, browsing: bool) {
+    let next = picture_navigation(plan.state.pending,intent,section,browsing)
+    plan.state.pending = next.pending
+    if !(next.pending.destination is .Video) { plan.state.pendingProgram = StationProgram {} }
+    navigation_effect(mut plan,next.effect)
+}
+
+priv fn navigation_effect(mut plan: WindowPlan, effect: NavigationEffect) {
+    match effect {
+        .None => {}
+        .Focus => plan.commands.push("focus")
+        .Browse => plan.commands.push("depart")
+        .StopPicture => plan.commands.push("stopPicture")
+        .Play => plan.commands.push("play")
+        .Tune(index) => {
+            plan.channel = index
+            plan.commands.push("tune")
+        }
+    }
+}
+
+priv fn present_player(mut plan: WindowPlan) {
+    plan.commands.push("player")
+    plan.commands.push("cinema")
+}
+
+priv fn show_browser(mut plan: WindowPlan, section: i64, cinema: bool) {
+    plan.commands.push("browser")
+    if cinema { plan.commands.push("exitCinema") }
+    plan.commands.push("preview")
+    let policies = section_policies()
+    if section >= 0 && section.to_u64() < policies.len() {
+        plan.library = policies[section.to_u64()].refresh.clone()
+        if !plan.library.is_empty() { plan.commands.push("refresh") }
+    }
+    plan.commands.push("render")
+    if !plan.state.pending.search { plan.commands.push("blur") }
+    window_navigation(mut plan,.BrowserVisible,section,true)
+}
+
+priv fn cancel_start(mut state: WindowSession) {
+    state.remaining = 0
+    state.watchdog = false
+    state.picture.starting = false
+}
+
+priv fn release_picture(mut state: WindowSession) {
+    cancel_start(mut state)
+    state.owner = ""
+}
+
+priv fn stop_session(mut plan: WindowPlan, detached: bool) {
+    release_picture(mut plan.state)
+    plan.state.generation += 1
+    plan.state.pendingProgram = StationProgram {}
+    plan.state.pending = picture_navigation(plan.state.pending,.Cancel,0,false).pending
+    plan.state.picture = picture_update(plan.state.picture,.Reset,false).state
+    if !detached { plan.commands.push("discard") }
+    if !detached { plan.commands.push("clearBridge") }
+    plan.commands.push("captions")
+    plan.commands.push("station")
+    plan.commands.push("inspector")
+    plan.commands.push("media")
+    plan.commands.push("hideMini")
+    if !detached { plan.commands.push("disconnect") }
+    plan.commands.push("reset")
+}
+
+priv fn close_picture(mut plan: WindowPlan, section: i64, browsing: bool) {
+    let end = picture_update(plan.state.picture,.Ended,browsing)
+    release_picture(mut plan.state)
+    plan.state.picture = end.state
+    plan.commands.push("clearBridge")
+    plan.commands.push("detach")
+    plan.commands.push("disconnect")
+    plan.commands.push("fitInline")
+    plan.commands.push("discard")
+    // Read the previous destination before teardown cancels any pending intent.
+    let next = picture_navigation(plan.state.pending,.Closed,section,browsing)
+    plan.state.pending = next.pending
+    if next.effect is .Play { plan.resumeProgram = plan.state.pendingProgram.clone() }
+    plan.state.pendingProgram = StationProgram {}
+    if end.stop { stop_session(mut plan,true) }
+    plan.commands.push("policy")
+    navigation_effect(mut plan,next.effect)
+}
+
+// Only the controller handle and the generation captured at scheduling time
+// cross the timer boundary. The session owns retries and the watchdog phase.
+priv fn check_panel(mut plan: WindowPlan, panel: PanelObservation, direct: bool, section: i64, browsing: bool) {
+    let check = picture_probe(PictureProbe {
+        generation: plan.state.generation, token: panel.token, matches: panel.matches,
+        waiting: plan.state.picture.starting, active: panel.active, possible: panel.possible,
+        direct, decoded: panel.decoded, captioned: panel.captioned, canvas: panel.canvas,
+        remaining: plan.state.remaining, watchdog: plan.state.watchdog
+    })
+    match check.action {
+        .Ignore => {}
+        .Start | .Retry => {
+            plan.state.remaining = check.remaining
+            plan.state.watchdog = check.action is .Start
+            plan.delayMS = check.delay
+            // Capture the timer target before a synchronous start callback.
+            plan.commands.push("schedule")
+            if plan.state.watchdog { plan.commands.push("startPicture") }
+        }
+        .Unavailable | .Timeout => {
+            if check.action is .Timeout { plan.commands.push("stopPicture") }
+            close_picture(mut plan,section,browsing)
+            plan.commands.push(if check.action is .Timeout { "timeout" } else { "unsupported" })
+        }
+    }
+}
+
+pub fn window_event(move input: WindowEvent) -> WindowPlan {
+    let plan = WindowPlan { state: input.state }
+    // An old AVKit controller can call back after a replacement was installed.
+    // Acknowledge the restore only when it belongs to the active window.
+    if plan.state.closed || !input.ownerMatches { return plan }
+    if !input.source.is_empty() {
+        if input.event == "request" {
+            if input.source != "view" || !plan.state.owner.is_empty() { return plan }
+        } else if input.source != plan.state.owner { return plan }
+    }
+    let picture = plan.state.picture
+    match input.event {
+        "picturePreference" => {
+            plan.useSystemPicture = !input.system
+            plan.commands.push("savePicturePreference")
+        }
+        "visibility" => {
+            let event: VisibilityEvent = match input.visibilityCode {
+                0 => .Resign
+                1 => .Activate
+                2 => .Hide
+                3 => .Show
+                4 => .Minimize
+                5 => .Restore
+                _ => return plan
+            }
+            plan.state.visibilityMask = visibility(plan.state.visibilityMask,event)
+            if plan.state.visibilityMask != 0 { plan.commands.push("policy") }
+        }
+        "video" => window_navigation(mut plan,.Video,input.section,input.browsing)
+        "channel" => window_navigation(mut plan,.Channel(input.channel),input.section,input.browsing)
+        "search" => window_navigation(mut plan,.Search,input.section,input.browsing)
+        "browser" => show_browser(mut plan,input.section,input.cinema)
+        "stop" => stop_session(mut plan,false)
+        "miniResized" => {
+            if plan.state.owner != "mini" || !picture.floating || picture.restoring || input.width <= 0.0 {
+                return plan
+            }
+            if plan.state.miniWidth != input.width {
+                plan.state.miniWidth = input.width
+                plan.commands.push("saveMiniWidth")
+            }
+            plan.commands.push("layoutMini")
+        }
+        "panelResized" => {
+            if plan.state.owner == "panel" && picture.floating && !picture.restoring &&
+               fit_sample_panel(input.panel.active,input.direct,input.panel.captioned) {
+                plan.commands.push("fitPanel")
+            }
+        }
+        "miniClosed" => {
+            if plan.state.owner == "mini" && picture.floating && !picture.restoring {
+                stop_session(mut plan,false)
+            }
+        }
+        "back" | "pip" => {
+            let leave = departure(picture.starting,input.live,input.event == "pip",input.browsing,input.loading,
+                PlaybackSurface { system: input.system, supported: input.supported, movie: input.direct,
+                                  player: input.player, ready: input.ready })
+            if !(leave.destination is .Browser) {
+                if leave.end_station { plan.commands.push("station") }
+                if leave.close_details { plan.commands.push("inspector") }
+            }
+            match leave.destination {
+                .Stay => {}
+                .Browser => {
+                    stop_session(mut plan,false)
+                    show_browser(mut plan,input.section,input.cinema)
+                }
+                .Picture(renderer) => {
+                    plan.state.picture = picture_update(picture,.Requested,input.browsing).state
+                    plan.state.owner = if renderer is .Floating { "mini" } else { "panel" }
+                    match renderer {
+                        .Floating => {
+                            show_browser(mut plan,input.section,input.cinema)
+                            plan.commands.push("mini")
+                        }
+                        .Movie => {
+                            plan.commands.push("moviePanel")
+                            plan.binding = ["movie","fit","samples"]
+                        }
+                        .Captions => {
+                            plan.commands.push("captionPanel")
+                            plan.binding = ["bridge","samples"]
+                        }
+                        .Player => {
+                            plan.commands.push("playerPanel")
+                            plan.binding = ["layer"]
+                        }
+                    }
+                    if plan.state.owner == "panel" {
+                        plan.binding.push("delegate")
+                        plan.binding.push("syncCaptions")
+                        plan.binding.push("observePanel")
+                    }
+                }
+            }
+        }
+        "mini" => {
+            // Showing the browser can synchronously replace or close the video.
+            // Recheck ownership before moving the decoder to another window.
+            if input.panel.token != plan.state.generation || !picture.floating ||
+               picture.restoring || !input.browsing || !input.currentVideo { return plan }
+            plan.state.owner = "mini"
+            plan.state.miniWidth = std.num.max(0.0,input.width)
+            plan.commands = ["clearBridge","detach","disconnect"]
+            if !input.hasMini { plan.commands.push("createMini") }
+            plan.commands.push(if input.direct { "miniSurface" } else { "miniLayer" })
+            plan.commands.push("miniCaptions")
+            plan.commands.push("sizeMini")
+            plan.commands.push("syncCaptions")
+            plan.commands.push("syncMini")
+            plan.commands.push("presentMini")
+        }
+        "close" => {
+            plan.state.closed = true
+            plan.request = input.request+1
+            plan.commands = ["invalidateRequests","unmonitor","stopClocks","unobserve","stopArtwork","closeAccount","stopPicture"]
+            stop_session(mut plan,false)
+        }
+        "request" => {
+            plan.state.owner = "view"
+            plan.state.picture = picture_update(picture,.Requested,input.browsing).state
+        }
+        "wait" | "missing" => {
+            if input.panel.token != plan.state.generation || picture.restoring { return plan }
+            if input.event == "missing" || !input.attached {
+                close_picture(mut plan,input.section,input.browsing)
+                plan.commands.push("missing")
+                return plan
+            }
+            plan.state.owner = "panel"
+            plan.state.picture = picture_update(picture,.Waiting,input.browsing).state
+            plan.state.remaining = 30
+            plan.state.watchdog = false
+            plan.commands.push("probe")
+        }
+        "probe" => check_panel(mut plan,input.panel,input.direct,input.section,input.browsing)
+        "started" | "panelStarted" => {
+            if picture.restoring { return plan }
+            cancel_start(mut plan.state)
+            let next = picture_update(picture,.Started,input.browsing)
+            plan.state.picture = next.state
+            if input.event == "panelStarted" && fit_sample_panel(input.panel.active,input.direct,input.panel.captioned) {
+                plan.commands.push("fitPanel")
+            }
+            if next.browse { show_browser(mut plan,input.section,input.cinema) }
+        }
+        "failed" => {
+            release_picture(mut plan.state)
+            plan.state.picture = picture_update(picture,.Failed,input.browsing).state
+            plan.commands.push("policy")
+        }
+        "ended" | "panelFailed" => {
+            if picture.floating || picture.restoring { close_picture(mut plan,input.section,input.browsing) }
+        }
+        "restore" | "expand" => {
+            plan.restored = input.event == "restore"
+            // AVKit can repeat the request while the panel is animating out.
+            if plan.restored && picture.restoring { return plan }
+            if input.event == "expand" && input.direct { plan.commands.push("reattach") }
+            plan.state.picture = picture_update(picture,.Restore,input.browsing).state
+            cancel_start(mut plan.state)
+            present_player(mut plan)
+            plan.commands.push("front")
+            if input.event == "expand" {
+                plan.commands.push("hideMini")
+                close_picture(mut plan,input.section,false)
+            }
+        }
+        _ => {}
+    }
+    if input.event == "failed" || input.event == "panelFailed" {
+        plan.failure = input.failure
+        plan.commands.push("missing")
+    }
+    plan
+}
+
+@derive(std.Json)
+pub struct VideoOpening {
+    pub window: WindowPlan
+    pub queue: PlaybackQueue
+}
+
+// A video that must wait for AVKit does not own a metadata request yet.
+// Its queue is recomputed once the panel actually closes.
+pub fn open_session(move request: QueueRequest) -> VideoOpening {
+    request.context.picture = request.state.picture.floating
+    let queue = playback_queue(request)
+    let plan = WindowPlan { state: request.state }
+    if plan.state.closed { return VideoOpening { window: plan, queue } }
+    plan.commands.push("disableInspector")
+    if queue.surface == "defer" {
+        plan.state.pendingProgram = queue.program.clone()
+        plan.commands.push("retain")
+        window_navigation(mut plan,.Video,0,true)
+    } else {
+        if queue.surface == "reset" { plan.commands.push("resetPlayer") }
+        if queue.surface == "inline" { plan.commands.push("closeDirect") }
+        else { stop_session(mut plan,false) }
+        plan.state.generation += 1
+        plan.commands.push("queue")
+        if queue.source == "browser" { plan.commands.push("rows") }
+        if queue.live {
+            plan.commands.push("activateStation")
+            plan.commands.push("stationQueue")
+            plan.commands.push("programBanner")
+            plan.commands.push("stationControls")
+            plan.commands.push("stationHeading")
+        } else { plan.commands.push("station") }
+        plan.commands.push("load")
+        present_player(mut plan)
+        plan.commands.push("prepare")
+        plan.commands.push("blur")
+        plan.commands.push("resolve")
+    }
+    VideoOpening { window: plan, queue }
+}
+
+// Each window contributes three observations in snapshot order:
+// titled, panel, and title matches the requested application.
+pub fn host_window(mounted: bool, facts: [u8]) -> i64 {
+    if mounted || facts.len() % 3 != 0 { return -1 }
+    let selected: i64 = -1
+    let offset: u64 = 0
+    while offset < facts.len() {
+        if facts[offset] != 0 && facts[offset+1] == 0 && facts[offset+2] != 0 {
+            if selected >= 0 { return -1 }
+            selected = (offset/3).to_i64()
+        }
+        offset += 3
+    }
+    selected
+}
+
+// Resolve session effects into ordered host calls before crossing the bridge.
+// No player mutation is permitted while AVKit still owns a deferred opening.
+pub fn window_bindings(mut plan: WindowPlan) {
+    let calls: Vec<str> = []
+    for op in plan.commands {
+        match op {
+            "disableInspector" => {
+                calls.push("inspector")
+                calls.push("opening")
+            }
+            "load" => {
+                calls.push("browseLabel")
+                calls.push("background")
+                calls.push("pauseAdaptive")
+            }
+            "reattach" => {
+                calls.push("inlineSurface")
+                calls.push("layout")
+            }
+            "miniCaptions" => {
+                calls.push("miniCaptions")
+                calls.push("miniTitle")
+            }
+            "reset" => {
+                calls.push("backgroundOff")
+                calls.push("resetEngine")
+                calls.push("resetAudio")
+                calls.push("releaseVideo")
+                calls.push("releaseQueue")
+            }
+            _ => calls.push(op.clone())
+        }
+    }
+    plan.commands = calls
+}

@@ -1,0 +1,25 @@
+namespace tubecore
+
+// Preserve the original color space. A monochrome AppKit color and an RGB
+// color with equal components can rasterize differently in a gradient.
+pub enum PaintColor { Gray(f64,f64), RGB(f64,f64,f64), White, Secondary, Label }
+
+pub fn classic_color(token: f64, alpha: f64) -> PaintColor {
+    if token <= -100.0 { return .Gray((-token-100.0)/100.0,1.0) }
+    if token == -1.0 {
+        if alpha == 1.0 { return .White }
+        return .Gray(1.0,alpha)
+    }
+    if token == -2.0 { return .Gray(0.0,alpha) }
+    if token == -3.0 { return .Gray(0.72,1.0) }
+    if token == -4.0 { return .Gray(0.8,1.0) }
+    if token == -5.0 { return .Gray(1.0,0.12) }
+    if token == -6.0 { return .RGB(1.0,0.93,0.72) }
+    if token == -7.0 { return .RGB(0.79,0.53,0.19) }
+    if token == -8.0 { return .RGB(1.0,0.32,0.26) }
+    if token == -11.0 { return .Label }
+    if token == -9.0 { return .Secondary }
+    if token == -10.0 { return .RGB(0.083,0.087,0.096) }
+    let value = std.num.clamp(token,0.0,16777215.0).to_u64()
+    .RGB((value/65536).to_f64()/255.0,((value/256)%256).to_f64()/255.0,(value%256).to_f64()/255.0)
+}

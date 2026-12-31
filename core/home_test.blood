@@ -1,0 +1,31 @@
+namespace tubecore
+
+test "onboarding presents the window before opening the topic sheet" {
+    let first = home_event(HomeIntent { event: "launch" })
+    assert command_order(first.commands) == "present,sheet" && first.panel.len() == 1
+    assert first.selection.is_empty()
+    let preset = home_event(HomeIntent { event: "cancel", sheet: true })
+    assert command_order(preset.commands) == "dismiss,save,clearHistory,install,load"
+    assert preset.selection[0].names.len() == 3
+    let next = home_event(HomeIntent { event: "launch", stored: preset.selection[0].names.clone() })
+    assert command_order(next.commands) == "clearHistory,install,load,present"
+    assert next.panel.is_empty() && next.selection[0].queries.len() == 3
+}
+
+test "editing never overwrites saved topics on cancel or invalid input" {
+    let intent = HomeIntent { event: "edit", stored: ["Cooking","Ceramics"] }
+    let edit = home_event(intent.clone())
+    assert command_order(edit.commands) == "sheet" && edit.panel[0].custom == "Ceramics"
+    intent.sheet = true
+    assert home_event(intent.clone()).commands.is_empty()
+    intent.event = "cancel"
+    assert command_order(home_event(intent.clone()).commands) == "dismiss"
+    intent.event = "finish"
+    assert command_order(home_event(intent.clone()).commands) == "validate"
+    intent.text = "cameras, Cameras, film"
+    let save = home_event(intent.clone())
+    assert command_order(save.commands) == "dismiss,save,clearHistory,install,load"
+    assert save.selection[0].names.len() == 2 && save.selection[0].queries[1] == "film"
+    intent.sheet = false
+    assert home_event(move intent).commands.is_empty()
+}

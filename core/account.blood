@@ -1,0 +1,261 @@
+namespace tubecore
+
+// The host reports capabilities only. Credentials and email stay in Keychain
+// and the native authorization session.
+@derive(std.Json)
+pub struct AccountState {
+    pub configured: bool
+    pub signedIn: bool
+    pub connected: bool
+}
+
+@derive(std.Json)
+pub struct AccountMenu {
+    pub useEmail: bool = false
+    pub title: str = ""
+    pub body: str
+    pub buttons: Vec<str>
+    pub actions: Vec<str>
+}
+
+pub fn account_menu(state: AccountState) -> AccountMenu {
+    if !state.configured {
+        return AccountMenu {
+            title: "Set up Google sign-in"
+            body: "This local build needs your own Google Cloud Desktop app OAuth client. Choose its JSON file to save the configuration in Keychain. You can keep watching without an account."
+            buttons: ["Choose JSON…","Cancel","Google Cloud"]
+            actions: ["import","done","console"]
+        }
+    }
+    if !state.signedIn {
+        return AccountMenu {
+            title: "Sign in with Google"
+            body: "Confirm your email in the system browser. BloodTube stores your account in Keychain and asks separately before reading YouTube subscriptions."
+            buttons: ["Sign in with Google","Cancel","Forget Client"]
+            actions: ["login","done","forget"]
+        }
+    }
+    AccountMenu {
+        useEmail: true
+        body: if state.connected { "Browse your YouTube subscriptions. Signing out removes the account from this Mac’s BloodTube Keychain entry." }
+            else { "Connect YouTube separately to browse subscriptions. Google’s read-only scope covers your YouTube account. BloodTube uses it only to list subscriptions." }
+        buttons: [if state.connected { "Subscriptions" } else { "Connect YouTube…" },"Done","Sign Out"]
+        actions: [if state.connected { "subscriptions" } else { "connect" },"done","logout"]
+    }
+}
+
+@derive(std.Json)
+pub struct Subscription {
+    pub id: str
+    pub title: str
+}
+
+@derive(std.Json)
+pub struct Subscriptions {
+    pub frame: Vec<u64> = [0,0,300,32]
+    pub selected: u64 = 0
+    pub channels: Vec<Subscription> = []
+    pub more: str = ""
+    pub title: str = "YouTube subscriptions"
+    pub body: str = "Choose a channel to browse its public videos."
+    pub actions: Vec<str> = ["browse","done"]
+    pub buttons: Vec<str>
+}
+
+pub fn subscriptions(input: [u8]) -> Subscriptions {
+    let result = Subscriptions { buttons: ["Browse","Cancel"] }
+    let root = std.json.Value.parse_bytes(input) ?? return result
+    let rows = root.get_view("items") ?? return result
+    if !rows.is_array() { return result }
+    result.more = field(root,"nextPageToken")
+    result.actions = subscription_actions(!result.more.is_empty())
+    if !result.more.is_empty() { result.buttons.push("Next 50") }
+    let i: u64 = 0
+    while i < rows.len() {
+        i += 1
+        let row = rows.at_view(i-1) ?? continue
+        let snippet = row.get_view("snippet") ?? continue
+        let resource = snippet.get_view("resourceId") ?? continue
+        let id = field(resource,"channelId")
+        if channel_id(std.bytes.of_str(id)) {
+            result.channels.push(Subscription { id, title: field(snippet,"title") })
+        }
+    }
+    result
+}
+
+// Only observations cross the bridge. Tokens and account identifiers stay native.
+@derive(std.Json)
+pub struct AccountEvent {
+    pub names: Vec<str> = []
+    pub method: str = ""
+    pub path: str = ""
+    pub hasScheme: bool = false
+    pub hasHost: bool = false
+    pub hasFragment: bool = false
+    pub hasCode: bool = false
+    pub event: str = ""
+    pub status: i64 = 0
+    pub received: bool = false
+    pub denied: bool = false
+    pub youtube: bool = false
+    pub granted: bool = false
+    pub scopes: str = ""
+    pub explicitScope: bool = false
+    pub access: bool = false
+    pub refresh: bool = false
+    pub storedRefresh: bool = false
+    pub email: bool = false
+    pub subject: bool = false
+    pub storedSubject: bool = false
+    pub clientSuffixMatches: bool = false
+    pub hasSecret: bool = false
+    pub verified: bool = false
+    pub matches: bool = false
+}
+
+@derive(std.Json)
+pub struct AccountStep {
+    pub keepRefresh: bool = false
+    pub action: str = "error"
+    pub body: str = ""
+    pub title: str = "Google Account"
+    pub buttons: Vec<str> = ["OK"]
+}
+
+// The URL adapter compares the nonce locally. Only field names and presence
+// flags cross the boundary. Reject ambiguous duplicate parameters.
+priv fn accept_redirect(e: AccountEvent) -> bool {
+    if e.hasScheme || e.hasHost || e.hasFragment { return false }
+    if e.method != "GET" || e.path != "/" || !e.matches { return false }
+    let seen = Set.new<str>()
+    for name in e.names {
+        if !seen.insert(name.clone()) { return false }
+    }
+    seen.contains("state") && (seen.contains("error") || (seen.contains("code") && e.hasCode))
+}
+
+pub fn account_step(e: AccountEvent) -> AccountStep {
+    if e.event == "redirect" {
+        return AccountStep { action: if accept_redirect(e) { "accept" } else { "reject" } }
+    }
+    if e.event == "empty" { return AccountStep { body: "No subscriptions found for this YouTube channel." } }
+    if e.event == "wait" {
+        return AccountStep { action: "wait", title: "Complete sign-in in your browser",
+            body: "BloodTube will wait up to three minutes.", buttons: ["Cancel"] }
+    }
+    if e.event == "callback" {
+        if !e.received { return AccountStep { body: "Sign-in timed out. Please try again." } }
+        if e.denied { return AccountStep { body: "Google sign-in was cancelled or denied." } }
+        return AccountStep { action: "exchange" }
+    }
+    if e.event == "response" {
+        if e.status == 200 { return AccountStep { action: "decode" } }
+        if e.status == 0 { return AccountStep { body: "Could not contact Google. Check your connection and try again." } }
+        if e.status == 403 { return AccountStep { body: "Google denied access. Check YouTube Data API v3 is enabled and read-only access was granted." } }
+        return AccountStep { body: "Google could not authorize this request. Check the desktop client settings or sign out and sign in again." }
+    }
+    if e.event == "client" {
+        if e.clientSuffixMatches && e.hasSecret { return AccountStep { action: "accept" } }
+        return AccountStep { action: "reject" }
+    }
+    if e.event == "tokens" {
+        let step = account_step(AccountEvent {
+            event: "credentials", youtube: e.youtube, received: e.access && (e.refresh || e.storedRefresh),
+            explicitScope: e.explicitScope, scopes: e.scopes.clone(), granted: !e.explicitScope
+        })
+        step.keepRefresh = step.action == "profile" && !e.refresh
+        return step
+    }
+    if e.event == "profile" {
+        return account_step(AccountEvent {
+            event: "identity", youtube: e.youtube, verified: e.email && e.subject && e.verified,
+            matches: !e.storedSubject || e.matches
+        })
+    }
+    if e.event == "credentials" {
+        if !e.received { return AccountStep { body: "Google did not return credentials. Please try again." } }
+        let granted = e.granted
+        if e.explicitScope {
+            granted = false
+            for scope in e.scopes.split(" ") {
+                if scope == youtube_scope() { granted = true }
+            }
+        }
+        if e.youtube && !granted { return AccountStep { body: "Read-only YouTube permission was not granted." } }
+        return AccountStep { action: "profile" }
+    }
+    if e.event == "identity" {
+        if !e.verified { return AccountStep { body: "Google did not confirm a verified email address." } }
+        if !e.matches { return AccountStep { body: "The selected Google account differs from the signed-in one. Sign out first to switch accounts." } }
+        return AccountStep { action: if e.youtube { "channels" } else { "menu" } }
+    }
+    if e.event == "saveAccount" { return AccountStep { body: "Could not save the account to macOS Keychain." } }
+    if e.event == "missingField" { return AccountStep { body: "Google sign-in information is incomplete. Start sign-in again." } }
+    if e.event == "listen" { return AccountStep { body: "Could not start a local Google sign-in session." } }
+    if e.event == "browser" { return AccountStep { body: "Could not open your default browser." } }
+    if e.event == "invalidClient" { return AccountStep { body: "Select the JSON downloaded for a Google Cloud Desktop app OAuth client." } }
+    if e.event == "saveClient" { return AccountStep { body: "Could not save the OAuth client to Keychain." } }
+    if e.event == "loadAccount" { return AccountStep { body: "Could not open the account in macOS Keychain." } }
+    if e.event == "invalidAccount" { return AccountStep { body: "Invalid account configuration in Keychain." } }
+    if e.event == "removeClient" { return AccountStep { body: "Could not remove the client from Keychain." } }
+    if e.event == "removeAccount" { return AccountStep { body: "Could not remove the account from Keychain." } }
+    AccountStep { body: "Unable to continue Google sign-in." }
+}
+
+// Public request fields only. Native transports attach the client credentials,
+// redirect, random state, PKCE challenge and any pagination token.
+priv fn youtube_scope() -> str { "https://www.googleapis.com/auth/youtube.readonly" }
+
+@derive(std.Json)
+pub struct AuthorizationFields {
+    pub response_type: str = "code"
+    pub scope: str = "openid email"
+    pub code_challenge_method: str = "S256"
+    pub prompt: str = "select_account consent"
+    pub access_type: str = "offline"
+}
+
+@derive(std.Json)
+pub struct SubscriptionFields {
+    pub part: str = "snippet"
+    pub mine: str = "true"
+    pub maxResults: str = "50"
+    pub order: str = "alphabetical"
+    pub fields: str = "nextPageToken,items(snippet(title,resourceId(channelId)))"
+}
+
+@derive(std.Json)
+pub struct AccountPolicy {
+    pub authorizeFields: Vec<FormBinding> = [
+        FormBinding { name: "client_id", source: "client", key: "client_id" },
+        FormBinding { name: "redirect_uri", source: "local", key: "redirect" },
+        FormBinding { name: "state", source: "local", key: "state" },
+        FormBinding { name: "code_challenge", source: "local", key: "challenge" }
+    ]
+    pub login: AuthorizationFields
+    pub connect: AuthorizationFields
+    pub query: SubscriptionFields
+    pub authorize: str = "https://accounts.google.com/o/oauth2/v2/auth?"
+    pub token: str = "https://oauth2.googleapis.com/token"
+    pub profile: str = "https://openidconnect.googleapis.com/v1/userinfo"
+    pub subscriptions: str = "https://youtube.googleapis.com/youtube/v3/subscriptions?"
+    pub console: str = "https://console.cloud.google.com/auth/clients"
+    pub clientSuffix: str = ".apps.googleusercontent.com"
+    pub importTitle: str = "Choose your Google Desktop app OAuth client JSON"
+    pub importPrompt: str = "Use Client"
+    pub maxBytes: u64 = 65536
+    pub browserSeconds: u64 = 180
+    pub requestSeconds: u64 = 20
+    pub callbackSeconds: u64 = 3
+    pub callbackBytes: u64 = 16384
+    pub accepted: str = "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nCache-Control: no-store\r\nConnection: close\r\n\r\nReturn to BloodTube to check your sign-in. You can close this tab."
+    pub rejected: str = "HTTP/1.1 400 Bad Request\r\nConnection: close\r\n\r\n"
+}
+
+pub fn account_policy() -> AccountPolicy {
+    let login = AuthorizationFields {}
+    let connect = login.clone()
+    connect.scope = "${login.scope} ${youtube_scope()}"
+    AccountPolicy { login, connect, query: SubscriptionFields {} }
+}

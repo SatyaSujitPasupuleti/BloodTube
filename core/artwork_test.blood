@@ -1,0 +1,23 @@
+namespace tubecore
+
+test "guide and shelf share thumbnail identity while previews use the larger resource" {
+    let id = "aqz-KE-bpKQ"
+    assert artwork_url(id,false) == resource_url(id,.Thumbnail)
+    assert artwork_url(id,true) == resource_url(id,.Preview)
+    assert artwork_url("../invalid",false) == ""
+}
+
+test "artwork coalesces misses and retries after decode failures" {
+    assert artwork_request(true,false,false,false) is .Fetch
+    assert artwork_request(true,false,true,false) is .Join
+    assert artwork_request(true,true,true,false) is .Display
+    assert artwork_delivery(true,false) is .Release
+    assert artwork_delivery(true,true) is .Publish
+    assert artwork_request(false,true,false,false) is .Clear
+}
+
+test "late artwork cannot publish after replacement or shutdown" {
+    assert artwork_delivery(false,true) is .Ignore
+    assert artwork_delivery(false,false) is .Ignore
+    assert artwork_request(true,true,true,true) is .Clear
+}

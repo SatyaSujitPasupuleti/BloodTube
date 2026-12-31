@@ -1,0 +1,376 @@
+namespace tubecore
+
+priv fn window_roundtrip(state: WindowSession, event: str, section: i64) -> WindowPlan {
+    let request = WindowEvent { state: state.clone(), event: event.clone(), section, browsing: true }
+    let decoded = std.json.decode<WindowEvent>(std.json.encode(request)) ?? return WindowPlan { state: WindowSession {} }
+    window_event(move decoded)
+}
+
+test "a deferred channel survives serialization and is consumed exactly once after teardown" {
+    let active = window_event(WindowEvent { event: "request" })
+    let video = window_roundtrip(active.state,"video",7)
+    let channel = window_event(WindowEvent { event: "channel", channel: 3, state: video.state })
+    assert command_order(channel.commands) == "stopPicture"
+    let close = window_roundtrip(channel.state,"ended",7)
+    assert close.channel == 3 && !close.state.picture.floating
+    assert command_order(close.commands) == "clearBridge,detach,disconnect,fitInline,discard,captions,station,inspector,media,hideMini,reset,policy,tune"
+    assert window_roundtrip(close.state,"ended",7).commands.is_empty()
+}
+
+test "restoring from the system panel preserves playback and returns focus" {
+    let wait = window_event(WindowEvent { event: "wait" })
+    let start = window_event(WindowEvent { event: "panelStarted", state: wait.state, cinema: true, section: 2,
+                                           direct: true, panel: PanelObservation { active: true } })
+    assert start.library == "History"
+    assert command_order(start.commands) == "fitPanel,browser,exitCinema,preview,refresh,render,blur"
+    let restored = window_roundtrip(start.state,"restore",2)
+    assert command_order(restored.commands) == "player,cinema,front"
+    let repeated = window_roundtrip(restored.state,"restore",2)
+    assert repeated.restored && repeated.commands.is_empty() && repeated.state.picture.restoring
+    assert command_order(window_roundtrip(restored.state,"ended",2).commands) == "clearBridge,detach,disconnect,fitInline,discard,policy"
+}
+
+test "search focus is deferred across shutdown until the browser has rendered" {
+    let request = window_event(WindowEvent { event: "search" })
+    assert command_order(request.commands) == "depart"
+    let stop = window_roundtrip(request.state,"stop",1)
+    let page = window_roundtrip(stop.state,"browser",1)
+    assert page.library == "Saved" && command_order(page.commands) == "browser,preview,refresh,render,focus"
+    assert !page.state.pending.search
+}
+
+test "back stops TV but an explicit PiP request keeps the source attached" {
+    let input = WindowEvent { event: "back", live: true, direct: true, system: true, supported: true }
+    let exit = window_event(input.clone())
+    assert !exit.state.picture.floating && exit.commands[0] == "discard"
+    input.event = "pip"
+    let pip = window_event(input.clone())
+    assert pip.state.picture.floating && command_order(pip.commands) == "station,inspector,moviePanel"
+    input.state.picture.starting = true
+    assert window_event(move input).commands.is_empty()
+}
+
+test "the browser opens after panel ownership or before the fallback mini window" {
+    let input = WindowEvent { event: "back", system: true, supported: true, player: true }
+    assert command_order(window_event(input.clone()).commands) == "inspector,playerPanel"
+    input.ready = true
+    assert command_order(window_event(input.clone()).commands) == "inspector,captionPanel"
+    input.supported = false
+    assert command_order(window_event(move input).commands) == "inspector,browser,preview,render,blur,mini"
+}
+
+test "expanding a direct mini player returns its surface before activating the main player" {
+    let plan = window_event(WindowEvent { event: "expand", direct: true, browsing: true })
+    assert command_order(plan.commands) == "reattach,player,cinema,front,hideMini,clearBridge,detach,disconnect,fitInline,discard,policy"
+}
+
+test "replacing a PiP video waits to allocate the next metadata generation" {
+    let request = QueueRequest {
+        state: WindowSession { generation: 9, picture: PictureState { floating: true } },
+        id: "00000000001", previous: [], browser: ["00000000001"], station: [],
+        context: OpenVideo {
+            picture: false, system_active: true, has_controller: true, floating: false,
+            browsing: true, has_queue: false, current_live: false, next_live: false, background: false
+        }
+    }
+    let deferred = open_session(request.clone())
+    assert deferred.window.state.generation == 9
+    assert command_order(deferred.window.commands) == "disableInspector,retain,stopPicture"
+    let closed = window_roundtrip(deferred.window.state,"ended",0)
+    assert closed.state.generation == 10 && closed.commands[closed.commands.len()-1] == "play"
+    request.state = closed.state
+    let live = request.clone()
+    live.context.next_live = true
+    live.station = ["00000000001"]
+    let tuned = open_session(move live)
+    assert command_order(tuned.window.commands) == "disableInspector,closeDirect,queue,activateStation,stationQueue,programBanner,stationControls,stationHeading,load,player,cinema,prepare,blur,resolve"
+    let ready = open_session(move request)
+    assert ready.window.state.generation == 11
+    assert command_order(ready.window.commands) == "disableInspector,closeDirect,queue,rows,station,load,player,cinema,prepare,blur,resolve"
+    assert metadata_action(9,ready.window.state.generation,true,false) is .Ignore
+}
+
+test "panel startup waits for decoded frames then arms one watchdog" {
+    let pending = window_event(WindowEvent { event: "wait" })
+    assert command_order(pending.commands) == "probe" && pending.state.remaining == 30
+    let input = WindowEvent { event: "probe", state: pending.state, direct: true,
+        panel: PanelObservation { matches: true, possible: true } }
+    let retry = window_event(input.clone())
+    assert command_order(retry.commands) == "schedule" && retry.delayMS == 80 && retry.state.remaining == 29
+    input.state = retry.state
+    input.panel.decoded = true
+    let ready = window_event(input.clone())
+    assert command_order(ready.commands) == "schedule,startPicture" && ready.delayMS == 2000 && ready.state.watchdog
+    input.state = ready.state
+    input.panel.active = true
+    assert window_event(input.clone()).commands.is_empty()
+    input.panel.active = false
+    input.panel.matches = false
+    assert window_event(input.clone()).commands.is_empty()
+    input.panel.matches = true
+    input.panel.token = 99
+    assert window_event(input.clone()).commands.is_empty()
+    input.panel.token = 0
+    let timeout = window_event(move input)
+    assert !timeout.state.picture.floating && !timeout.state.picture.starting
+    assert command_order(timeout.commands) == "stopPicture,clearBridge,detach,disconnect,fitInline,discard,policy,timeout"
+}
+
+test "exhaustion and missing controllers leave the inline player intact" {
+    let pending = window_event(WindowEvent { event: "wait" })
+    pending.state.remaining = 0
+    let unavailable = window_event(WindowEvent { event: "probe", state: pending.state,
+        panel: PanelObservation { matches: true } })
+    assert command_order(unavailable.commands) == "clearBridge,detach,disconnect,fitInline,discard,policy,unsupported"
+    let missing = window_event(WindowEvent { event: "missing" })
+    assert command_order(missing.commands) == "clearBridge,detach,disconnect,fitInline,discard,policy,missing"
+}
+
+test "floating handoff verifies generation after browser presentation and moves only the active decoder" {
+    let input = WindowEvent { event: "mini", browsing: true, currentVideo: true,
+        state: WindowSession { generation: 8, picture: PictureState { floating: true } },
+        panel: PanelObservation { token: 8 } }
+    let first = window_event(input.clone())
+    assert command_order(first.commands) == "clearBridge,detach,disconnect,createMini,miniLayer,miniCaptions,sizeMini,syncCaptions,syncMini,presentMini"
+    input.hasMini = true
+    input.direct = true
+    let next = window_event(input.clone())
+    assert command_order(next.commands) == "clearBridge,detach,disconnect,miniSurface,miniCaptions,sizeMini,syncCaptions,syncMini,presentMini"
+    input.panel.token = 7
+    assert window_event(input.clone()).commands.is_empty()
+    input.panel.token = 8
+    input.state.picture.restoring = true
+    assert window_event(input.clone()).commands.is_empty()
+    input.state.picture.restoring = false
+    input.currentVideo = false
+    assert window_event(move input).commands.is_empty()
+    assert panel_width(true,550.0,360.0) == 550.0
+    assert panel_width(false,550.0,360.0) == 360.0
+}
+
+test "window visibility survives playback teardown and overlapping notifications" {
+    let hidden = window_event(WindowEvent { event: "visibility", visibilityCode: 2 })
+    let minimized = window_event(WindowEvent { state: hidden.state, event: "visibility", visibilityCode: 4 })
+    let stopped = window_roundtrip(minimized.state,"stop",0)
+    assert stopped.state.visibilityMask == 6
+    let shown = window_event(WindowEvent { state: stopped.state, event: "visibility", visibilityCode: 3 })
+    assert shown.state.visibilityMask == 4 && command_order(shown.commands) == "policy"
+    assert !playback_allowed(shown.state.visibilityMask,true,true,false,false,false)
+    assert playback_allowed(shown.state.visibilityMask,true,true,false,true,false)
+    assert playback_allowed(shown.state.visibilityMask,true,true,false,false,true)
+    let restored = window_event(WindowEvent { state: shown.state, event: "visibility", visibilityCode: 5 })
+    assert restored.state.visibilityMask == 0 && restored.commands.is_empty()
+}
+
+test "replaced panels cannot restore or report errors for a new video" {
+    let active = window_event(WindowEvent { event: "request" })
+    let stale = window_event(WindowEvent { state: active.state, event: "restore", ownerMatches: false })
+    assert !stale.restored && stale.commands.is_empty() && !stale.state.picture.restoring
+    let failure = window_event(WindowEvent { state: stale.state, event: "panelFailed", ownerMatches: false })
+    assert failure.commands.is_empty() && failure.state.picture.floating
+    let valid = window_roundtrip(failure.state,"restore",0)
+    assert valid.restored && valid.state.picture.restoring
+    let failed = window_event(WindowEvent { event: "failed", failure: "Unavailable" })
+    assert failed.failure == "Unavailable" && command_order(failed.commands) == "policy,missing"
+}
+
+test "closing the host invalidates work once even when unmount follows the window notification" {
+    let wait = window_event(WindowEvent { event: "wait" })
+    let close = window_event(WindowEvent { state: wait.state, event: "close", request: 30 })
+    assert close.state.closed && !close.state.picture.floating && close.state.remaining == 0
+    assert close.request == 31 && close.commands[0] == "invalidateRequests"
+    assert close.commands[2] == "stopClocks" && close.commands[3] == "unobserve"
+    assert close.commands[4] == "stopArtwork"
+    assert close.commands[5] == "closeAccount" && close.commands[6] == "stopPicture"
+    let unmount = window_roundtrip(close.state,"close",0)
+    assert unmount.commands.is_empty() && unmount.state.generation == close.state.generation
+    let callback = window_roundtrip(unmount.state,"restore",0)
+    assert callback.commands.is_empty() && !callback.restored
+    assert window_roundtrip(callback.state,"panelStarted",0).commands.is_empty()
+}
+
+test "standalone and embedded players install one event source before presenting home" {
+    let window = WindowDefaults { pulseMS: 80, controlsEvery: 3 }
+    let local = host_plan(window,false)
+    let embedded = host_plan(window,true)
+    assert local.captionMS == 80 && local.controlsMS == 240
+    assert command_order(local.startup) == "menus,create,navigation,browser,player,receiver,controls,initial,audio,captions,bindings,input,overlays,notifications,ownClock,layout,home"
+    assert command_order(embedded.startup) == "menus,embed,navigation,browser,player,receiver,controls,initial,audio,captions,bindings,input,overlays,notifications,observeHost,layout,home"
+}
+
+test "panel attachment binds the correct source before synchronizing captions and probing" {
+    let input = WindowEvent { event: "pip", system: true, supported: true, player: true }
+    let layer = window_event(input.clone())
+    assert command_order(layer.binding) == "layer,delegate,syncCaptions,observePanel"
+    input.ready = true
+    assert command_order(window_event(input.clone()).binding) == "bridge,samples,delegate,syncCaptions,observePanel"
+    input.direct = true
+    let movie = window_event(input.clone())
+    assert movie.state.owner == "panel"
+    assert command_order(movie.binding) == "movie,fit,samples,delegate,syncCaptions,observePanel"
+    let observing = WindowEvent { event: "wait", source: "panel", state: movie.state, attached: false }
+    observing.panel.token = 1
+    assert window_event(observing.clone()).commands.is_empty()
+    observing.panel.token = 0
+    let missing = window_event(move observing)
+    assert missing.state.owner.is_empty() && !missing.state.picture.floating
+    assert command_order(missing.commands) == "clearBridge,detach,disconnect,fitInline,discard,policy,missing"
+}
+
+test "mini close applies only to a currently floating mini window" {
+    let first = window_event(WindowEvent { event: "pip", direct: true })
+    assert first.state.owner == "mini" && first.binding.is_empty()
+    let closed = window_roundtrip(first.state,"miniClosed",0)
+    assert closed.state.owner.is_empty() && closed.state.generation == 1
+    assert window_roundtrip(closed.state,"miniClosed",0).commands.is_empty()
+    let full = window_event(WindowEvent { event: "expand", source: "mini", state: first.state, direct: true })
+    assert full.state.owner.is_empty()
+    assert window_roundtrip(full.state,"miniClosed",0).commands.is_empty()
+    let panel = window_event(WindowEvent { event: "wait" })
+    assert window_roundtrip(panel.state,"miniClosed",0).commands.is_empty()
+    assert window_event(WindowEvent { event: "expand", source: "mini", state: panel.state }).commands.is_empty()
+}
+
+test "restoration disarms the watchdog and stale player view callbacks cannot end a panel" {
+    let wait = window_event(WindowEvent { event: "wait" })
+    let probe = WindowEvent { event: "probe", state: wait.state, panel: PanelObservation { matches: true, possible: true } }
+    let armed = window_event(probe.clone())
+    assert armed.state.watchdog
+    for name in ["request","started","failed","restore","ended"] {
+        let stale = window_event(WindowEvent { event: name.clone(), source: "view", state: armed.state.clone() })
+        assert stale.commands.is_empty() && !stale.restored && stale.state.watchdog
+    }
+    let restored = window_event(WindowEvent { event: "restore", source: "panel", state: armed.state })
+    assert restored.restored && !restored.state.watchdog && !restored.state.picture.starting
+    probe.state = restored.state.clone()
+    assert window_event(move probe).commands.is_empty()
+    assert window_roundtrip(restored.state,"panelStarted",0).commands.is_empty()
+    let done = window_roundtrip(restored.state,"ended",0)
+    assert done.state.owner.is_empty() && done.state.remaining == 0
+}
+
+test "only a live mini resize can replace the saved width" {
+    let requested = window_event(WindowEvent { event: "back", direct: true })
+    let first = window_event(WindowEvent { event: "mini", state: requested.state, browsing: true,
+        currentVideo: true, width: 390.5 })
+    assert first.state.miniWidth == 390.5
+    let resize = WindowEvent { event: "miniResized", state: first.state, width: 0.0 }
+    assert window_event(resize.clone()).commands.is_empty()
+    resize.width = 512.0
+    let saved = window_event(resize.clone())
+    assert saved.state.miniWidth == 512.0 && command_order(saved.commands) == "saveMiniWidth,layoutMini"
+    resize.state = saved.state.clone()
+    assert command_order(window_event(resize.clone()).commands) == "layoutMini"
+    resize.state = window_roundtrip(saved.state,"miniClosed",0).state
+    resize.width = 320.0
+    let late = window_event(move resize)
+    assert late.commands.is_empty() && late.state.miniWidth == 512.0
+}
+
+test "system panel resize fits only an active sample layer owned by the session" {
+    let event = WindowEvent { event: "panelResized", state: window_event(WindowEvent { event: "wait" }).state }
+    assert window_event(event.clone()).commands.is_empty()
+    event.panel.active = true
+    assert window_event(event.clone()).commands.is_empty()
+    event.direct = true
+    assert command_order(window_event(event.clone()).commands) == "fitPanel"
+    event.direct = false
+    event.panel.captioned = true
+    assert command_order(window_event(event.clone()).commands) == "fitPanel"
+    event.state.picture.restoring = true
+    assert window_event(move event).commands.is_empty()
+}
+
+test "a deferred program retains its presentation until PiP stops or another selection supersedes it" {
+    let first = QueueRequest {
+        state: WindowSession { generation: 9, picture: PictureState { floating: true } },
+        id: "00000000001", previous: [], browser: ["00000000001"], station: ["00000000001"],
+        program: StationProgram { slot: 0, heading: "ON AIR   /   Art", banner: "CH 01   /   Art" },
+        context: OpenVideo {
+            system_active: true, has_controller: true, floating: false, browsing: true,
+            has_queue: false, current_live: true, background: false
+        }
+    }
+    let pending = open_session(first.clone())
+    assert pending.queue.live && pending.window.state.pendingProgram.slot == 0
+    let closed = window_roundtrip(pending.window.state,"ended",7)
+    assert closed.state.pendingProgram.slot == -1 && closed.resumeProgram.heading == first.program.heading
+    let repeated = window_roundtrip(closed.state,"ended",7)
+    assert repeated.resumeProgram.slot == -1
+    let replacement = first.clone()
+    replacement.state = pending.window.state.clone()
+    replacement.program = StationProgram {}
+    let second = open_session(move replacement)
+    assert !second.queue.live && second.window.state.pendingProgram.slot == -1
+    let switched = window_roundtrip(pending.window.state,"channel",7)
+    assert switched.state.pendingProgram.slot == -1
+    first.program = closed.resumeProgram
+    first.state = closed.state
+    first.context.system_active = false
+    let resumed = open_session(move first)
+    assert resumed.queue.live && resumed.queue.program.banner == "CH 01   /   Art"
+}
+
+test "panel startup fits captioned and direct samples only while active" {
+    let event = WindowEvent { event: "panelStarted", state: window_event(WindowEvent { event: "wait" }).state,
+                              cinema: true, section: 2 }
+    assert command_order(window_event(event.clone()).commands) == "browser,exitCinema,preview,refresh,render,blur"
+    event.panel.active = true
+    assert !window_event(event.clone()).commands.contains("fitPanel")
+    event.panel.captioned = true
+    assert window_event(event.clone()).commands[0] == "fitPanel"
+    event.panel.active = false
+    assert !window_event(move event).commands.contains("fitPanel")
+}
+
+test "embedding requires exactly one matching main window in an unmounted session" {
+    let candidates: [u8; 12] = [0,0,1, 1,1,1, 1,0,1, 1,0,0]
+    let ambiguous: [u8; 9] = [1,0,1, 1,1,1, 1,0,1]
+    let absent: [u8; 6] = [1,1,1, 1,0,0]
+    let incomplete: [u8; 4] = [1,0,1, 1]
+    assert host_window(false,candidates) == 2
+    assert host_window(true,candidates) == -1
+    assert host_window(false,ambiguous) == -1
+    assert host_window(false,absent) == -1
+    assert host_window(false,incomplete) == -1
+}
+
+test "embedded and standalone composition keeps captions over both video paths and behind controls" {
+    for embedded in [true,false] {
+        let host = host_plan(WindowDefaults {},embedded)
+        assert command_order(host.rootStack) == "nav,tabs,browser,player"
+        assert command_order(host.playerStack) == "receiver,media,surface,topShade,bottomShade"
+        assert host.inlineAnchor == host.overlays[0]
+        assert command_order(host.overlays) == "subtitleLayer,banner" && host.overlayAnchor == "topShade"
+    }
+    let style = player_presentation()
+    assert style.videoScale == "fit" && style.videoAlpha == 1.0
+    assert style.allowPicture && !style.nativeControls
+}
+
+test "host calls close the inspector before opening and restore the inline layer before layout" {
+    let plan = WindowPlan { state: WindowSession {}, commands: ["disableInspector","retain","stopPicture"] }
+    window_bindings(mut plan)
+    assert command_order(plan.commands) == "inspector,opening,retain,stopPicture"
+    plan.commands = ["load","player","prepare"]
+    window_bindings(mut plan)
+    assert command_order(plan.commands) == "browseLabel,background,pauseAdaptive,player,prepare"
+    plan.commands = ["reattach","player","miniCaptions","sizeMini"]
+    window_bindings(mut plan)
+    assert command_order(plan.commands) == "inlineSurface,layout,player,miniCaptions,miniTitle,sizeMini"
+    plan.commands = ["reset","policy","play"]
+    window_bindings(mut plan)
+    assert command_order(plan.commands) == "backgroundOff,resetEngine,resetAudio,releaseVideo,releaseQueue,policy,play"
+}
+
+test "system picture preference applies to the next launch without disturbing a floating player" {
+    let event = WindowEvent { state: WindowSession { generation: 8 }, event: "picturePreference", system: true }
+    event.state.picture.floating = true
+    let fallback = window_event(event.clone())
+    assert command_order(fallback.commands) == "savePicturePreference" && !fallback.useSystemPicture
+    assert fallback.state.picture.floating && fallback.state.generation == 8
+    event.system = false
+    assert window_event(event.clone()).useSystemPicture
+    event.state.closed = true
+    assert window_event(move event).commands.is_empty()
+}

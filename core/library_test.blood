@@ -1,0 +1,37 @@
+namespace tubecore
+
+test "history promotes existing entries while saved videos toggle off" {
+    let history = edit_library(std.bytes.of_str("{\"library\":\"History\",\"item\":{\"id\":\"00000000001\"},\"previous\":[{\"id\":\"00000000002\"},{\"id\":\"00000000001\"}]}"))
+    assert history == "[{\"id\":\"00000000001\"},{\"id\":\"00000000002\"}]"
+    let saved = edit_library(std.bytes.of_str("{\"library\":\"Saved\",\"item\":{\"id\":\"00000000001\"},\"previous\":[{\"id\":\"00000000001\"}]}"))
+    assert saved == "[]"
+    assert !library_fields(false).contains("url")
+}
+
+test "persistence strips signed URLs, nested values and nulls while retaining escaped titles" {
+    let update = edit_library(std.bytes.of_str("{\"library\":\"Saved\",\"item\":{\"id\":\"00000000001\",\"url\":\"secret\",\"channel\":null,\"title\":\"a\\\"b\"},\"previous\":[{\"id\":\"00000000002\",\"duration\":4,\"title\":{\"extra\":1},\"url\":\"secret\"}]}"))
+    assert update == "[{\"id\":\"00000000001\",\"title\":\"a\\\"b\"},{\"id\":\"00000000002\",\"duration\":4}]"
+    assert edit_library(std.bytes.of_str("{}")).is_empty()
+}
+
+test "channel and saved indexes distinguish a second upload from the same author" {
+    let data = "\"item\":{\"id\":\"second\",\"channel_id\":\"news\"},\"previous\":[null,{}, {\"id\":\"first\",\"channel_id\":\"news\"}]}"
+    let saved = library_index(std.bytes.of_str("{\"library\":\"Saved\",$data"))
+    let followed = library_index(std.bytes.of_str("{\"library\":\"BoxSets\",$data"))
+    assert !saved.contains && saved.ids.len() == 1 && saved.ids[0] == "first"
+    assert followed.contains && followed.ids.len() == 1 && followed.ids[0] == "news"
+}
+
+test "shared library order drops duplicate identities and bounds watch history" {
+    let values: Vec<str> = []
+    let id = "abcdefghijk"
+    while values.len() < 120 { values.push("12345678901") }
+    values[4] = id.clone()
+    values[9] = id.clone()
+    let history = library_order("History",id,values) ?? LibraryOrder { insert: false }
+    assert history.insert && history.keep.len() == 99 && history.keep[4] == 5 && history.keep[8] == 10
+    let favorite = library_order("Saved",id,values) ?? LibraryOrder { insert: true }
+    assert !favorite.insert && favorite.keep.len() == 118
+    assert library_order("BoxSets",id,values) is .None
+    assert library_order("Bad",id,values) is .None
+}

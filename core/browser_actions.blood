@@ -1,0 +1,137 @@
+namespace tubecore
+
+// Native event sources supply observations. The command list is ordered
+// because leaving a live station and restoring a page both change the UI.
+@derive(std.Json)
+pub struct BrowserIntent {
+    pub event: str
+    pub section: i64
+    pub target: i64 = 0
+    pub live: bool = false
+    pub browsing: bool = true
+    pub featured: bool = false
+    pub history: bool = false
+    pub details: bool = false
+    pub ready: bool = false
+    pub accountEnabled: bool = false
+    pub accountActive: bool = false
+    pub sheet: bool = false
+    pub closed: bool = false
+    pub id: str = ""
+    pub title: str = ""
+    pub text: str = ""
+    pub scheme: str = ""
+    pub host: str = ""
+    pub path: str = ""
+    pub last: str = ""
+    pub query: Vec<Vec<str>> = []
+}
+
+@derive(std.Json)
+pub struct BrowserAction {
+    pub commands: Vec<str> = []
+    pub library: str = ""
+    pub tab: i64 = 0
+    pub text: str = ""
+    pub id: str = ""
+    pub title: str = ""
+}
+
+priv fn search_intent(input: BrowserIntent, button: bool) -> BrowserAction {
+    let video = ""
+    for pair in input.query {
+        if pair.len() == 2 && pair[0] == "v" { video = pair[1].clone(); break }
+    }
+    let action = submit(SearchInput {
+        text: input.text.clone(), host: if input.scheme == "https" { input.host.clone() } else { "" },
+        path: input.path.clone(), last: input.last.clone(), video,
+        section: input.section, history: input.history
+    },button)
+    if input.scheme.is_empty() && input.host.is_empty() && input.query.is_empty() {
+        action.play = pasted_video(action.text)
+    }
+    if action.focus { return BrowserAction { commands: ["focus"] } }
+    let result = BrowserAction { commands: ["text"], text: action.text, tab: action.tab }
+    if !action.play.is_empty() {
+        result.id = action.play
+        result.title = action.opening
+        result.commands.push("play")
+    } else if action.back {
+        if input.browsing {
+            result.tab = input.section
+            result.commands.push("blur")
+            result.commands.push("back")
+        }
+    } else { result.commands.push("load") }
+    result
+}
+
+pub fn browser_action(input: BrowserIntent, button: bool) -> BrowserAction {
+    let result = BrowserAction { tab: input.target }
+    if input.closed { return result }
+    match input.event {
+        "search" => return search_intent(input,button)
+        "account" => {
+            if input.accountEnabled && !input.accountActive && !input.sheet {
+                result.commands.push("account")
+            }
+        }
+        "tab" => {
+            if input.target < 0 || input.target > 7 { return result }
+            match route(input.section,input.target,input.live,input.featured) {
+                .TunerMenu => result.commands.push("menu")
+                .Restore => result.commands.push("featured")
+                .StopAndRestore => result.commands = ["stop","browser","featured"]
+                .StopAndLoad => result.commands = ["stop","browser","load"]
+                .Load => result.commands.push("load")
+            }
+        }
+        "back" => {
+            if input.browsing && input.history {
+                result.tab = input.section
+                result.commands = ["blur","back"]
+            }
+        }
+        "guide" => {
+            if input.browsing { result.tab = 5; result.commands.push("load") }
+        }
+        "details" => {
+            if !input.browsing && input.ready {
+                if input.details { result.commands.push("close") }
+                else if video_id(std.bytes.of_str(input.id)) { result.commands.push("details") }
+            }
+        }
+        "bookmark" | "star" | "follow" | "watched" => {
+            let policies = section_policies()
+            if input.section < 0 || input.section.to_u64() >= policies.len() { return result }
+            let policy = policies[input.section.to_u64()]
+            if input.event == "follow" {
+                result.library = "BoxSets"
+                result.commands = ["writeRow","render"]
+            } else if input.event == "watched" {
+                result.library = "History"
+                result.commands = ["writeCurrent"]
+            } else if input.event == "star" {
+                result.library = "Saved"
+                result.commands = ["writeRow","badge"]
+                if policy.refreshOnSave { result.commands.push("refresh"); result.commands.push("render") }
+            } else if !input.browsing {
+                result.library = "Saved"
+                result.commands = ["writeCurrent","saveLabel","previewLabel"]
+            } else if policy.bookmarkPreview {
+                result.library = "Saved"
+                result.commands = ["writePreview","previewLabel"]
+            }
+        }
+        "channel" => {
+            if !channel_id(std.bytes.of_str(input.id)) { return result }
+            if !input.browsing { result.commands.push("depart") }
+            result.tab = 4
+            result.id = input.id.clone()
+            result.title = input.title.clone()
+            result.commands.push("channel")
+        }
+        _ => {}
+    }
+    result
+}

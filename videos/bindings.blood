@@ -1,0 +1,116 @@
+namespace videos
+
+priv fn host_configuration(model: tubecore.Browser, embedded: bool) -> tubecore.Browser needs { Desktop } {
+    let enabled: Vec<str> = []
+    for field in model.controls.fields {
+        if !field.feature.is_empty() && Desktop.enabled(std.bytes.of_str(field.feature)) {
+            enabled.push(field.feature.clone())
+        }
+    }
+    tubecore.configured_browser(model,embedded,enabled)
+}
+
+// Only these fixed selector names can cross the AppKit boundary. A video
+// title, search string or other external value can never supply a selector.
+priv fn selector_name(event: str) -> str {
+    match event {
+        "quit" => "terminate:"
+        "cut" => "cut:"
+        "copy" => "copy:"
+        "paste" => "paste:"
+        "selectAll" => "selectAll:"
+        "guide" => "showGuide:"
+        "systemPicture" => "toggleSystemPiP:"
+        "focus" => "focus:"
+        "save" => "bookmark:"
+        "back" => "channelBack:"
+        "chooseTopic" => "topicChanged:"
+        "cancel" | "finish" => "saveTopics:"
+        "topics" => "customize:"
+        "account" => "openAccount:"
+        "submit" => "submit:"
+        "browse" | "picture" => "back:"
+        "play" => "togglePlayback:"
+        "mute" => "toggleSound:"
+        "full" => "expandWindow:"
+        "move" => "move:"
+        "timeline" => "scrub:"
+        "captions" => "showMenu:"
+        "background" => "enforcePolicy:"
+        "details" => "toggleDetails:"
+        "audio" => "chooseAudio:"
+        "quality" => "applyQuality:"
+        "author" => "visitAuthor:"
+        "tune" => "loadStation:"
+        "step" => "stepChannel:"
+        "list" => "channelMenu:"
+        "edit" => "configureTV:"
+        "add" => "addFeed:"
+        "restore" => "expandMini:"
+        "tab" => "navigate:"
+        "preview" => "feature:"
+        "channel" => "guideChannel:"
+        "choose" => "guideChoose:"
+        "selectVideo" => "pick:"
+        "favorite" => "saveCover:"
+        "follow" => "follow:"
+        "page" => "guidePage:"
+        "closeInspector" => "closeInspector:"
+        "visitChannel" => "openChannel:"
+        "retryComments" => "retryComments:"
+        _ => ""
+    }
+}
+
+@export("bt_selector")
+priv fn selector(input: [u8], mut output: [u8]) -> u64 {
+    let event = std.text.from_utf8_slice(input) ?? return 0
+    write_result(selector_name(event),mut output)
+}
+
+@export("bt_host_window")
+priv fn host_window(mounted: bool, facts: [u8]) -> i64 {
+    tubecore.host_window(mounted,facts)
+}
+
+// Only synchronous, argument-free Tube methods belong here. Scope keeps
+// commands from one plan from acquiring the meaning of another plan.
+fn host_method(key: str) -> str {
+    match key {
+        "startup.menus" => "installMenus"
+        "startup.navigation" => "installNavigation"
+        "startup.browser" => "installBrowser"
+        "startup.player" => "installPlayer"
+        "startup.receiver" => "installTV"
+        "startup.input" => "installFullscreen"
+        "startup.notifications" => "observePlayback"
+        "startup.observeHost" => "observeHost"
+        "startup.layout" | "window.layout" | "decoder.layout" => "layoutWindow"
+        "startup.home" => "showInitialWindow"
+        "window.closeDirect" | "decoder.closeDirect" => "closeMPV"
+        "window.render" | "browse.render" => "render"
+        "window.layoutMini" => "layoutMini"
+        "window.createMini" => "createMini"
+        "window.syncCaptions" | "panel.syncCaptions" => "syncCaptions"
+        "window.syncMini" => "syncMiniControls"
+        "window.presentMini" => "presentMini"
+        "window.front" => "bringPlayerForward"
+        "window.fitInline" | "panel.fit" => "fitVideoLayer"
+        "window.fitPanel" => "fitSystemVideo"
+        "window.clearBridge" => "clearCaptionBridge"
+        "window.station" => "endStation"
+        "window.stopArtwork" => "stopArtwork"
+        "window.inlineSurface" | "decoder.inlineSurface" => "restoreInlineSurface"
+        "browse.stop" | "live.stop" => "stopVideo"
+        "browse.browser" => "showBrowser"
+        "live.layout" | "transport.refresh" | "video.layout" => "updateDeck"
+        "decoder.qualityMenu" => "bindQualityMenu"
+        _ => ""
+    }
+}
+
+@export("bt_host_method")
+priv fn host_binding(input: [u8], mut output: [u8]) -> u64 {
+    let key = std.text.from_utf8_slice(input) ?? return 0
+    write_result(host_method(key),mut output)
+}

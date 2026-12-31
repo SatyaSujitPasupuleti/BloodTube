@@ -1,0 +1,119 @@
+namespace tubecore
+
+test "only the first accepted reply for a shelf changes the page" {
+    let request = BrowseRequest { tab: 0, limit: 16, queries: ["A","B"], search: "", channel: "", current: 7 }
+    let page = browse(request)
+    assert page.inputs[1].token == 8 && page.inputs[1].index == 1 && !page.inputs[1].creators
+    assert page.progress.token == 8 && page.progress.finished.len() == 2
+    let e = BrowseReply { progress: page.progress, current: 8, token: 7, index: 1, count: 3 }
+    assert !browse_reply(e.clone(),false).accepted
+    e.token = 8
+    let first = browse_reply(e.clone(),false)
+    assert first.feature && first.progress.finished[1] && !first.progress.finished[0]
+    e.progress = first.progress
+    assert !browse_reply(e.clone(),false).accepted
+    e.index = 0
+    assert !browse_reply(e.clone(),false).feature
+    e.count = 0
+    assert browse_reply(move e,false).showError
+}
+
+test "guide fills extra slots after the last shelf and tracks station replies independently" {
+    let page = browse(BrowseRequest { tab: 5, limit: 16, queries: ["A","B"], search: "", channel: "" })
+    let e = BrowseReply { progress: page.progress.clone(), current: 1, token: 1, index: 1, count: 2,
+        channels: ["UC0000000000000000000001","UC0000000000000000000002"], shelves: ["A","B"] }
+    let early = browse_reply(e.clone(),false)
+    assert page.inputs[1].creators && page.inputs[1].index == 1
+    assert early.stations.len() == 1 && early.progress.pending.len() == 1
+    assert early.stations[0].extract.args[4] == "--flat-playlist" && early.stations[0].extract.args[6] == "1:16"
+    assert early.stations[0].token == 1 && early.stations[0].index == 0
+    e.progress = early.progress
+    e.index = 0
+    e.channels = []
+    e.count = 0
+    let last = browse_reply(e.clone(),false)
+    assert last.stations[0].token == 1 && last.stations[0].index == 1
+    assert last.showError && last.stations.len() == 1 && last.progress.topics[1] == "B"
+    e.progress = last.progress
+    e.current = 2
+    assert !browse_reply(e.clone(),true).accepted
+    e.current = 1
+    let done = browse_reply(e.clone(),true)
+    assert done.accepted && done.progress.pending.len() == 1
+    e.progress = done.progress
+    assert !browse_reply(e.clone(),true).accepted
+    e.index = 1
+    assert browse_reply(move e,true).progress.pending.is_empty()
+}
+
+test "guide focus clamps on shorter rows and ignores missing cells" {
+    let sizes = [3i64,1]
+    assert guide_focus(0,2,0,0,2,sizes) is .Play
+    assert guide_focus(0,2,0,0,4,sizes) is .Ignore
+    match guide_focus(0,2,1,0,-1,sizes) {
+        .Select(r,c) => assert r == 1 && c == 0
+        _ => assert false
+    }
+}
+
+test "startup asks for missing home topics and restores saved topics without prompting" {
+    assert feeds([],"",false).prompt
+    assert !feeds([],"",true).prompt
+    let home = feeds(["Science"],"",false)
+    assert !home.prompt && home.tab == 0 && home.queries.len() == 1
+}
+
+test "a cached page invalidates pending requests while a reload allocates its own token" {
+    let e = HistoryEvent { history: BrowserHistory {}, action: "load", capture: true, current: 12,
+        visit: Visit { tab: 0, target: 3, populated: true, query: "", creator: "",
+                       url: "", message: "", offset: 0.0, depth: 0 } }
+    let cached = history_update(e,true)
+    let partial = history_update(e,false)
+    e.action = "back"
+    e.history = cached.history
+    assert history_update(e,true).request == 13
+    e.history = partial.history
+    assert history_update(e,true).request == 12
+}
+
+test "guide skips unnamed creators without shifting video handles" {
+    let page = browse(BrowseRequest { tab: 5, limit: 16, queries: ["A"], search: "old", channel: "" })
+    assert page.resetHero && page.searchText == ""
+    let reply = BrowseReply { progress: page.progress, current: 1, token: 1, index: 0, count: 2,
+        creators: [["","UC0000000000000000000001"],["Creator","UC0000000000000000000002"]] }
+    let result = browse_reply(move reply,false)
+    assert result.stations.len() == 1 && result.stations[0].row == 1
+}
+
+test "browse orders resets before requests and never fetches a library or a live tab" {
+    let request = BrowseRequest { tab: 5, limit: 16, queries: ["Space"], search: "", channel: "", terms: "earlier" }
+    let guide = browse(request)
+    assert guide.commands[2] == "clearCover" && guide.commands[3] == "guide"
+    assert guide.commands[4] == "blur" && guide.commands[5] == "clearHero"
+    assert guide.commands[7] == "reset" && guide.commands[9] == "fetch" && guide.commands[10] == "render"
+    assert guide.terms == "earlier" && guide.searchText == ""
+    request.tab = 2
+    let library = browse(request)
+    assert library.commands.contains("library") && !library.commands.contains("fetch")
+    request.tab = 7
+    let tv = browse(request)
+    assert tv.commands.contains("tune") && !tv.commands.contains("render") && !tv.commands.contains("fetch")
+    request.tab = 4
+    request.channelID = "UC0000000000000000000001"
+    request.creator = "Science"
+    let channel = browse(request)
+    assert channel.url == "https://www.youtube.com/channel/UC0000000000000000000001/videos"
+    assert channel.inputs[0].extract.args[4] == "--flat-playlist" && channel.inputs[0].extract.args[8] == channel.url && !channel.commands.contains("clearCover")
+}
+
+test "browse completion commits data before rendering and stale callbacks have no effects" {
+    let event = BrowseReply { progress: BrowseProgress { tab: 0, token: 9, depth: 16, finished: [false] },
+        current: 9, token: 9, index: 0, count: 2 }
+    let reply = browse_reply(event.clone(),false)
+    assert reply.commands[0] == "bind" && reply.commands[1] == "results"
+    assert reply.commands[2] == "feature" && reply.commands[3] == "render"
+    event.progress = reply.progress
+    assert browse_reply(event.clone(),false).commands.is_empty()
+    event.current = 10
+    assert browse_reply(move event,true).commands.is_empty()
+}

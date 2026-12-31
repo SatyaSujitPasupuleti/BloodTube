@@ -1,0 +1,247 @@
+namespace tubecore
+
+test "first tune starts immediately, defers for PiP and reuses a resolved station" {
+    let e = TelevisionInput { event: "tune", channels: ["Science","Art"], configured: false }
+    let first = television(e)
+    assert first.heading == "ON AIR   /   Science"
+    assert first.action == "fetch" && first.extract.args[4] == "--flat-playlist" && first.extract.args[6] == "ytsearch24:science explained" && first.prompt
+    e.picture = true
+    assert television(e).action == "defer"
+    e.active = true
+    e.preserve = "Science"
+    assert television(e).action == "keep"
+    e.event = "resolved"
+    e.count = 4
+    e.current = 5
+    assert television(e).action == "ignore"
+    e.token = 5
+    let accepted = television(e)
+    assert accepted.action == "cache"
+    e.cache = accepted.cache.clone()
+    e.event = "tune"
+    e.preserve = ""
+    e.picture = false
+    e.sheet = true
+    assert television(e).action == "reuse" && !television(e).prompt
+    e.topic = 1
+    assert television(e).action == "fetch"
+    e.event = "menu"
+    let menu = television(e)
+    assert !menu.choices[0].selected && menu.choices[1].selected
+}
+
+test "oldest lineup is evicted and a failed rotation clears the cache" {
+    let e = TelevisionInput { event: "resolved", channels: ["Art"], active: true, count: 2 }
+    let i: u64 = 0
+    while i < 24 { e.cache.push("channel $i"); i += 1 }
+    let result = television(e)
+    assert result.evict == "channel 0" && result.cache.len() == 24
+    e.event = "play"
+    e.slot = 2
+    e.failed = true
+    let shuffled = television(e)
+    assert shuffled.action == "shuffle" && shuffled.failures == 1 && shuffled.slot == 0
+    e.failures = shuffled.failures
+    assert television(e).action == "lost" && television(e).cache.is_empty()
+    e.failed = false
+    assert television(e).failures == 0
+    e.event = "resolved"
+    e.count = 0
+    assert television(e).action == "lost"
+}
+
+test "receiver retains the station through stop and rejects an old lineup after retuning" {
+    let install = station_transition(StationEvent { state: StationState {}, event: "install", feeds: ["Art","Space"] })
+    let first = station_transition(StationEvent { state: install.state, event: "tune", current: 8 })
+    assert first.state.active && first.request == 9 && first.state.topic == 0
+    let pending = station_transition(StationEvent { state: first.state, event: "step", delta: -1, picture: true, current: 9 })
+    assert pending.plan.action == "defer" && pending.plan.number == 2 && pending.state.topic == 0 && pending.request == 9
+    let next = station_transition(StationEvent { state: pending.state, event: "tune", channel: 1, current: 9 })
+    assert next.state.topic == 1 && next.request == 11
+    let stale = station_transition(StationEvent { state: next.state, event: "resolved", token: 9, current: 11, count: 3 })
+    assert stale.plan.action == "ignore" && stale.state.cache.is_empty()
+    let stop = station_transition(StationEvent { state: stale.state, event: "end", current: 11 })
+    assert !stop.state.active && stop.request == 12 && stop.state.topic == 1
+    let again = station_transition(StationEvent { state: stop.state, event: "end", current: 12 })
+    assert again.request == 12
+}
+
+test "editing the current station keeps its position and retry count until successful advance" {
+    let state = StationState { active: true, channels: ["Art"], slot: 1 }
+    let miss = station_transition(StationEvent { state, event: "advance", failed: true, count: 3 })
+    assert miss.state.slot == 2 && miss.state.failures == 1
+    let edit = station_transition(StationEvent {
+        state: miss.state, event: "tune", channel: 1, preserve: "Art", feeds: ["News","Art"]
+    })
+    assert edit.plan.action == "keep" && edit.state.topic == 1 && edit.state.failures == 1
+    let wrap = station_transition(StationEvent { state: edit.state, event: "advance", count: 3 })
+    assert wrap.plan.action == "shuffle" && wrap.state.slot == 0 && wrap.state.failures == 0
+}
+
+test "AV notifications advance only the receiver's current adaptive player" {
+    let e = StationEvent { state: StationState { active: true, channels: ["Art"] }, event: "ended", count: 3 }
+    assert station_transition(e.clone()).plan.action == "ignore"
+    e.currentItem = true
+    e.direct = true
+    assert station_transition(e.clone()).plan.action == "ignore"
+    e.direct = false
+    assert station_transition(move e).state.slot == 1
+}
+
+priv fn command_order(commands: [str]) -> str {
+    let order = ""
+    for command in commands {
+        if !order.is_empty() { order.push(",") }
+        order.push(command)
+    }
+    order
+}
+
+test "feed editing orders persistence before stop and binding and suppresses duplicate prompts" {
+    let state = StationState { active: true, channels: ["Space","Art"] }
+    let cancel = station_transition(StationEvent { state: state.clone(), event: "feeds", mode: "edit" })
+    assert cancel.commands.is_empty() && cancel.state.active
+    let add = station_transition(StationEvent {
+        state, event: "feeds", mode: "add", text: "Weather", accepted: true, configured: false
+    })
+    assert add.state.channels.len() == 3 && add.state.topic == 2
+    assert command_order(add.commands) == "save,stop,bind,dial,show,fetch"
+    let resume = station_transition(StationEvent { state: add.state, event: "resume", width: 900.0, height: 600.0 })
+    assert resume.plan.target == 2 && resume.plan.resume[0] == 370.0 && resume.plan.resume[1] == 280.0
+}
+
+test "station callbacks never play a stale deck and cached decks start immediately" {
+    let state = StationState { channels: ["Science"], active: true }
+    let stale = station_transition(StationEvent { state: state.clone(), event: "resolved", token: 1, current: 2, count: 2 })
+    assert command_order(stale.commands) == "bind"
+    let done = station_transition(StationEvent { state, event: "resolved", token: 2, current: 2, count: 2 })
+    assert command_order(done.commands) == "bind,cache,play"
+    let cached = station_transition(StationEvent { state: done.state, event: "tune" })
+    assert command_order(cached.commands) == "stop,bind,dial,show,reuse,play"
+    let pip = station_transition(StationEvent { state: cached.state, event: "tune", picture: true })
+    assert command_order(pip.commands) == "bind,defer"
+}
+
+test "receiver presentation resets the previous deck before tuning and clears failed media" {
+    let state = StationState { channels: ["Science"] }
+    let tune = station_session(StationEvent { state, event: "tune" })
+    assert command_order(tune.commands) == "stop,bind,dial,resetPlayback,clearRows,dropDeck,clearError,select,tuning,announce,program,headline,loading,present,layout,fetch"
+    let lost = station_session(StationEvent {
+        state: tune.state, event: "resolved", token: tune.request, current: tune.request, count: 0
+    })
+    assert command_order(lost.commands) == "bind,flush,detach,dropDeck,error,program,headline,lost"
+    let end = station_session(StationEvent { state: lost.state, event: "end" })
+    assert command_order(end.commands) == "bind,leaveStation,browseLabel,clearBanner"
+}
+
+test "a receiver program is emitted only when the selected slot can play" {
+    let state = StationState { active: true, channels: ["Art","Space"], topic: 1 }
+    let event = StationEvent { event: "advance", state, count: 3 }
+    let next = station_session(event.clone())
+    assert next.playback.slot == 1 && next.playback.heading == "ON AIR   /   Space"
+    assert next.playback.banner == tuner("Space",1).banner
+    event.state.slot = 2
+    assert station_session(event.clone()).playback.slot == 0
+    event.event = "resolved"
+    event.token = 12
+    event.current = 13
+    assert station_session(event.clone()).playback.slot == -1
+    event.token = 13
+    event.closed = true
+    let stale = station_session(move event)
+    assert stale.commands.is_empty() && stale.playback.slot == -1
+}
+
+test "station dialogs follow the active window and a late sheet cannot reopen playback" {
+    let event = StationEvent { event: "editFeeds", state: StationState { channels: ["Art","Space"] } }
+    let edit = station_session(event.clone())
+    assert command_order(edit.commands) == "prompt" && edit.dialogs[0].text == "Art, Space"
+    event.event = "addFeed"
+    assert station_session(event.clone()).dialogs[0].add
+    event.sheet = true
+    assert station_session(event.clone()).commands.is_empty()
+    event.sheet = false
+    event.event = "tune"
+    event.configured = false
+    assert station_session(event.clone()).dialogs[0].first
+    event.event = "feeds"
+    event.mode = "add"
+    event.accepted = true
+    event.text = "Music"
+    event.closed = true
+    let late = station_session(move event)
+    assert late.commands.is_empty() && late.state.channels.len() == 2
+}
+
+test "a station query may authorize one completed deck and cannot replay it" {
+    let first = station_session(StationEvent {
+        state: StationState { channels: ["Art","Space"] }, event: "tune", current: 41
+    })
+    assert first.state.pendingRequest == 42
+    let reply = StationEvent { state: first.state, event: "received", token: 41, current: 42 }
+    assert station_session(reply.clone()).commands.is_empty()
+    reply.token = 42
+    assert command_order(station_session(reply.clone()).commands) == "rotate"
+    reply.event = "resolved"
+    reply.count = 3
+    let done = station_session(reply.clone())
+    assert command_order(done.commands) == "bind,cache,play"
+    assert done.state.pendingRequest == -1 && done.playback.slot == 0
+    reply.state = done.state
+    assert station_session(reply.clone()).commands.is_empty()
+    reply.event = "received"
+    assert station_session(move reply).commands.is_empty()
+}
+
+test "empty and failed station deliveries preserve request and failure accounting" {
+    let station = StationState { channels: ["Art"], active: true, pendingRequest: 42 }
+    let reply = StationEvent { state: station, event: "received", token: 41, current: 42 }
+    let stale = resolve_rotation(station_session(reply.clone()),[0,1])
+    assert stale.commands.is_empty() && stale.order.is_empty() && stale.state.pendingRequest == 42
+    reply.token = 42
+    let empty = resolve_rotation(station_session(reply.clone()),[])
+    assert empty.plan.action == "lost" && empty.order.is_empty() && empty.state.pendingRequest == -1
+    assert !empty.commands.contains("play") && !empty.commands.contains("cache")
+    let loaded = resolve_rotation(station_session(move reply),[2,0])
+    assert loaded.order[0] == 2 && loaded.order[1] == 0 && loaded.playback.slot == 0
+    let failed = station_session(StationEvent {
+        state: loaded.state, event: "advance", failed: true, count: 2, current: 42
+    })
+    assert failed.playback.slot == 1 && failed.state.failures == 1
+    let lost = station_session(StationEvent {
+        state: failed.state, event: "advance", failed: true, count: 2, current: 42
+    })
+    assert lost.plan.action == "lost" && !lost.commands.contains("play")
+}
+
+test "station installation uses saved channels and only defers for a running picture panel" {
+    let install = station_transition(StationEvent {
+        event: "install", state: StationState {}, saved: ["Ocean","News"], feeds: ["Space"]
+    })
+    assert command_order(install.state.channels) == "Ocean,News"
+    let first = station_transition(StationEvent { event: "tune", state: install.state, channel: 0 })
+    let change = StationEvent { event: "step", state: first.state, delta: 1, picture: true, panelActive: false }
+    assert station_transition(change.clone()).plan.action == "fetch"
+    change.panelActive = true
+    assert station_transition(change.clone()).plan.action == "defer"
+    change.picture = false
+    assert station_transition(change).plan.action == "fetch"
+}
+
+test "only a station wrap excludes the last video from first place" {
+    let first = station_session(StationEvent { state: StationState { channels: ["Art"] }, event: "tune" })
+    let ready = station_session(StationEvent { state: first.state, event: "resolved", token: first.request,
+        current: first.request, count: 2 })
+    let wrap = station_session(StationEvent { state: ready.state.clone(), event: "play", slot: 2,
+        count: 2, currentVideoID: "00000000002" })
+    assert wrap.commands.contains("shuffle") && wrap.avoidFirst == "00000000002"
+    let fresh = station_session(StationEvent { state: ready.state, event: "tune", currentVideoID: "00000000002" })
+    assert fresh.commands.contains("reuse") && fresh.avoidFirst.is_empty()
+    let deck = CachedDeck { ids: ["00000000001","00000000002"], last: wrap.avoidFirst }
+    let plan = cached_rotation(deck)
+    assert plan.previous == 1 && plan.bounds.len() == 3
+    let order = finish_rotation(move plan,[0,0,0])
+    assert order[0] == 0 && order[1] == 1
+    deck.last = ""
+    assert cached_rotation(deck).bounds.len() == 2
+}

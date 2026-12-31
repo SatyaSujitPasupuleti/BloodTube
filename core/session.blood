@@ -1,0 +1,269 @@
+namespace tubecore
+
+// Native players own clocks and handles. Each transition is computed from
+// observations so the same policy can run on a different desktop host.
+pub enum QueueSource { Keep, Browser, Station }
+pub enum OpenSurface { Inline, StopPicture, ResetPlayer, ResetFloating }
+
+@derive(Copy, std.Json)
+pub struct OpenVideo {
+    pub picture: bool = false
+    pub system_active: bool
+    pub has_controller: bool
+    pub floating: bool
+    pub browsing: bool
+    pub has_queue: bool
+    pub current_live: bool
+    pub next_live: bool = false
+    pub background: bool
+}
+
+pub struct OpenPlan {
+    pub surface: OpenSurface
+    pub queue: QueueSource
+    pub background: bool
+}
+
+pub fn open_video(s: OpenVideo) -> OpenPlan {
+    let surface: OpenSurface = if !s.picture { .Inline }
+        else if s.system_active { .StopPicture }
+        else if !s.has_controller && !s.floating { .ResetPlayer }
+        else { .ResetFloating }
+    let queue: QueueSource = if s.next_live { .Station }
+        else if s.browsing || !s.has_queue || s.picture { .Browser }
+        else { .Keep }
+    OpenPlan {
+        surface, queue,
+        background: !s.picture && s.current_live && s.next_live && s.background
+    }
+}
+
+pub enum MetadataAction { Ignore, Skip, ShowError, Prepare }
+pub fn metadata_action(token: i64, generation: i64, found: bool, live: bool) -> MetadataAction {
+    if token != generation { .Ignore }
+    else if found { .Prepare }
+    else if live { .Skip }
+    else { .ShowError }
+}
+
+@derive(Copy)
+pub struct DeckState {
+    pub ready: bool
+    pub paused: bool
+    pub ended: bool = false
+    pub dragging: bool = false
+    pub duration: f64
+    pub position: f64
+    pub resolution: bool
+    pub author: bool
+    pub cinema: bool
+    pub overlay_hidden: bool
+    pub live: bool
+    pub width: f64
+    pub height: f64
+}
+
+pub enum Visibility { Preserve, Hide, Show }
+
+pub struct DeckView {
+    pub author: Visibility
+    pub enabled: bool
+    pub playing: bool
+    pub seekable: bool
+    pub maximum: f64
+    pub position: f64
+    pub clock: str
+    pub controls: bool
+    pub updateTimeline: bool
+    pub detail_x: f64 = 20.0
+    pub detail_height: f64 = 22.0
+    pub detail_width: f64
+    pub detail_y: f64
+}
+
+// A host reports zero for a non-numeric media timestamp. A valid fraction
+// shorter than one second still has a seekable timeline.
+pub fn deck_view(s: DeckState) -> DeckView {
+    let visible: Visibility = if s.cinema && s.overlay_hidden { .Preserve }
+        else if !s.resolution || (s.live && !s.cinema) { .Hide }
+        else { .Show }
+    let position = if s.position > 0.0 { s.position } else { 0.0 }
+    let seekable = s.ready && s.duration > 0.0
+    DeckView {
+        author: visible
+        enabled: s.resolution && s.author
+        controls: s.ready
+        updateTimeline: !s.dragging
+        playing: s.ready && !s.paused && !s.ended
+        seekable
+        maximum: if seekable { s.duration } else { 1.0 }
+        position: if seekable { position } else { 0.0 }
+        clock: elapsed(position.to_i64(),s.duration.to_i64(),s.ready,seekable)
+        detail_width: if s.resolution { 76.0 } else { s.width-440.0 }
+        detail_y: s.height-37.0
+    }
+}
+
+pub fn caption_inset(cinema: bool, controls_hidden: bool, live: bool, faded: bool) -> f64 {
+    if cinema && !controls_hidden { 155.0 }
+    else if live && !cinema && !faded { 92.0 }
+    else { 24.0 }
+}
+
+// Build the queue once at playback start. Searching in another window must
+// not redirect Next to a different list while the current movie is in PiP.
+@derive(std.Json)
+pub struct QueueRequest {
+    pub program: StationProgram = StationProgram {}
+    pub state: WindowSession = WindowSession {}
+    pub context: OpenVideo
+    pub id: str
+    pub browser: Vec<str>
+    pub station: Vec<str>
+    pub previous: Vec<str>
+}
+
+@derive(std.Json)
+pub struct PlaybackQueue {
+    pub ids: Vec<str>
+    pub program: StationProgram = StationProgram {}
+    pub navigation: ControlChange
+    pub setup: Vec<str> = [
+        "detach","reset","navigation","clearAuthor","loading","title","status",
+        "save","captions","resetAudio","resetQuality","tooltip","layout"
+    ]
+    pub source: str
+    pub surface: str
+    pub background: bool
+    pub live: bool
+    pub previous: bool
+    pub next: bool
+    pub backward: i64
+    pub forward: i64
+    pub extract: ExtractRequest
+    pub browse: str
+}
+
+priv fn movement(index: i64, count: i64, delta: i64, live: bool) -> i64 {
+    match move_queue(index,count,delta,live) {
+        .Stay => -1
+        .Beep => -2
+        .Reshuffle => count
+        .Select(i) => i
+    }
+}
+
+pub fn playback_queue(request: QueueRequest) -> PlaybackQueue {
+    let context = request.context
+    if request.program.slot >= 0 { context.next_live = true }
+    let plan = open_video(context)
+    let live = plan.queue is .Station
+    let ids = match plan.queue {
+        .Station => request.station.clone()
+        .Browser => request.browser.clone()
+        .Keep => request.previous.clone()
+    }
+    let nav = queue_navigation(ids,request.id,live)
+    let navigation = ControlChange {}
+    if nav.previous { navigation.enable.push("previous") } else { navigation.disable.push("previous") }
+    if nav.next { navigation.enable.push("next") } else { navigation.disable.push("next") }
+    PlaybackQueue {
+        navigation
+        ids, program: request.program.clone()
+        source: match plan.queue { .Station => "station", .Browser => "browser", .Keep => "keep" }
+        surface: match plan.surface {
+            .Inline => "inline"
+            .StopPicture => "defer"
+            .ResetPlayer => "reset"
+            .ResetFloating => "close"
+        }
+        background: plan.background, live
+        previous: nav.previous, next: nav.next
+        backward: nav.backward, forward: nav.forward
+        extract: watch_request(request.id)
+        browse: if live { "‹ Tuner" } else { "‹ Browse" }
+    }
+}
+
+// The message is a rendering of the phase. Neither the PiP handoff nor the
+// author control should depend on localized text or extractor errors.
+pub enum PlayerPhase {
+    Loading, Direct, Playing, Paused, Exhausted, Interrupted, MissingPicture,
+    UnsupportedPicture, PictureTimeout, Error
+}
+
+pub struct PlayerStatus {
+    pub title: str
+    pub loading: bool = false
+    pub resolution: i64 = 0
+}
+
+pub fn player_status(phase: PlayerPhase, height: i64) -> PlayerStatus {
+    let title = match phase {
+        .Loading => "Loading…"
+        .Direct => "Opening VP9 stream…"
+        .Playing => "${height}p"
+        .Paused => "Paused"
+        .Exhausted => "No compatible stream available."
+        .Interrupted => "Playback interrupted."
+        .MissingPicture => "Picture in Picture unavailable"
+        .UnsupportedPicture => "System Picture in Picture is unavailable. Try again."
+        .PictureTimeout => "Picture in Picture did not start. Try again."
+        .Error => "Playback failed."
+    }
+    PlayerStatus {
+        title, loading: phase is .Loading
+        resolution: if phase is .Playing && height > 0 { height } else { 0 }
+    }
+}
+
+@derive(std.Json)
+pub struct MediaReply {
+    pub token: i64
+    pub generation: i64
+    pub live: bool
+    pub found: bool
+    pub creator: str = ""
+}
+
+@derive(std.Json)
+pub struct MediaBinding {
+    pub commands: Vec<str> = []
+    pub authorEnabled: bool = false
+}
+
+pub fn bind_media(reply: MediaReply) -> MediaBinding {
+    match metadata_action(reply.token,reply.generation,reply.found,reply.live) {
+        .Ignore => MediaBinding {}
+        .Skip => MediaBinding { commands: ["skip"] }
+        .ShowError => MediaBinding { commands: ["error"] }
+        .Prepare => MediaBinding {
+            authorEnabled: channel_id(std.bytes.of_str(reply.creator))
+            commands: ["accept","metadata","author","title","tooltip","captions","streams","audio","begin"]
+        }
+    }
+}
+
+@derive(Copy)
+pub struct QueueNavigation {
+    pub previous: bool = false
+    pub next: bool = false
+    pub backward: i64 = -1
+    pub forward: i64 = -1
+}
+
+pub fn queue_navigation(ids: [str], current: str, live: bool) -> QueueNavigation {
+    let cursor: i64 = -1
+    let count = ids.len().to_i64()
+    let i: i64 = 0
+    for id in ids {
+        if id == current { cursor = i; break }
+        i += 1
+    }
+    let buttons: [i64;2] = [0;2]
+    queue_buttons(cursor,count,live,mut buttons)
+    QueueNavigation {
+        previous: buttons[0] == 1, next: buttons[1] == 1
+        backward: movement(cursor,count,-1,live), forward: movement(cursor,count,1,live)
+    }
+}

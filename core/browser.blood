@@ -1,0 +1,219 @@
+namespace tubecore
+
+@derive(std.Json)
+pub struct Tab { pub event: str = "tab", pub styleRole: i64 = -1, pub title: str, pub symbol: str, pub section: i64, pub history: bool = false }
+
+@derive(std.Json)
+pub struct Topic { pub title: str, pub query: str }
+
+@derive(std.Json)
+pub struct PreferenceKeys {
+    pub favorites: str = "Saved"
+    pub subscriptions: str = "BoxSets"
+    pub picture: str = "SystemPictureInPicture"
+    pub width: str = "FloatingWidth"
+    pub quality: str = "QualityLimit"
+    pub captions: str = "SubtitleTrack"
+    pub channels: str = "TVChannels"
+    pub topics: str = "HomeTopics"
+}
+
+@derive(std.Json)
+pub struct WindowDefaults {
+    pub darkWindow: bool = true
+    pub darkNavigation: bool = false
+    pub transparentTitlebar: bool = true
+    pub showTitle: bool = false
+    pub overlayScroll: bool = true
+    pub verticalScroll: bool = true
+    pub fullscreenKey: str = "f"
+    pub title: str = "BloodTube"
+    pub terminateOnClose: bool = true
+    pub keys: PreferenceKeys = PreferenceKeys {}
+    pub dismissOnPictureStart: bool = false
+    pub width: f64 = 1210.0
+    pub height: f64 = 720.0
+    pub minimumWidth: f64 = 940.0
+    pub minimumHeight: f64 = 550.0
+    pub ink: i64 = -10
+    pub paperColor: u64 = 0xf4f5f7
+    pub pulseMS: i64 = 100
+    pub controlsEvery: u64 = 4
+    pub artworkLimit: u64 = 100
+    pub minimumRenderWidth: f64 = 500.0
+    pub resultLimit: i64 = 16
+}
+
+@derive(std.Json)
+pub struct Browser {
+    pub host: HostPlan
+    pub window: WindowDefaults
+    pub tabs: Vec<Tab>
+    pub titles: Vec<str>
+    pub sections: Vec<SectionPolicy>
+    pub topics: Vec<Topic>
+    pub channels: Vec<str>
+    pub controls: DesktopControls
+    pub inspectorFields: Vec<str> = ["channel_id","channel","uploader","uploader_id","title","description",
+                                     "channel_follower_count","view_count","like_count","comment_count"]
+    pub rowFields: Vec<str> = ["id","title","channel","channel_id","duration","live_status","view_count"]
+    pub savedFields: Vec<str>
+    pub system_pip: bool
+}
+
+pub fn browser(system: bool) -> Browser {
+    let window = WindowDefaults {}
+    Browser {
+        host: host_plan(window,false)
+        window
+        controls: desktop_controls()
+        savedFields: library_fields(false)
+        sections: section_policies()
+        system_pip: system
+        tabs: [
+            Tab { title: "Featured", symbol: "tv.fill", section: 0 },
+            Tab { title: "Subscriptions", symbol: "rectangle.stack.fill", section: 6 },
+            Tab { title: "Favorites", symbol: "star.fill", section: 1 },
+            Tab { title: "History", symbol: "clock.fill", section: 2, history: true },
+            Tab { title: "Guide", symbol: "list.bullet.rectangle.fill", section: 5 },
+            Tab { title: "Live TV", symbol: "antenna.radiowaves.left.and.right", section: 7 }
+        ]
+        titles: ["Featured", "Favorites", "History", "Search Results", "Channel", "Guide", "Subscriptions", "Live TV"]
+        topics: [
+            Topic { title: "Wild encounters", query: "BBC Earth wild animals documentary" },
+            Topic { title: "Around the world", query: "cinematic travel Iceland Japan Norway 4K" },
+            Topic { title: "Beyond Earth", query: "NASA space station" },
+            Topic { title: "Technology", query: "technology reviews" },
+            Topic { title: "Science", query: "science explained" },
+            Topic { title: "Cooking", query: "recipes cooking techniques" },
+            Topic { title: "Gaming", query: "game reviews" },
+            Topic { title: "Sports", query: "sports highlights" },
+            Topic { title: "Design", query: "industrial design studio" },
+            Topic { title: "History", query: "history documentary" },
+            Topic { title: "Cinema", query: "film analysis" },
+            Topic { title: "Photography", query: "photography techniques" }
+        ]
+        channels: ["Animation","Nature","Space","Gaming","Travel","Science"]
+    }
+}
+
+@derive(Copy)
+pub enum Route { Load, Restore, TunerMenu, StopAndLoad, StopAndRestore }
+
+pub fn route(current: i64, target: i64, live: bool, snapshot: bool) -> Route {
+    if live && target == 7 { return .TunerMenu }
+    if target == 0 && snapshot && current != 0 {
+        if live { .StopAndRestore } else { .Restore }
+    } else if live { .StopAndLoad } else { .Load }
+}
+
+@derive(Copy)
+pub enum Surface { Floating, Movie, Captions, Player }
+
+@derive(Copy)
+pub struct PlaybackSurface {
+    pub system: bool
+    pub supported: bool
+    pub movie: bool
+    pub player: bool
+    pub ready: bool
+}
+
+pub fn picture(p: PlaybackSurface) -> Surface {
+    if !p.system || !p.supported { return .Floating }
+    if p.movie { return .Movie }
+    if !p.player { return .Floating }
+    if p.ready { .Captions } else { .Player }
+}
+
+// Return insertion/removal instructions in a fixed three-element buffer.
+// Removal uses -1 when the video is new. Zero capacity means unlimited.
+pub fn record(index: i64, history: bool, mut changes: [i64]) {
+    if changes.len() < 3 { return }
+    changes[0] = index
+    changes[1] = if history || index < 0 { 1 } else { 0 }
+    changes[2] = if history { 100 } else { 0 }
+}
+
+// Indexed by the stable section identifier, including search and channel
+// pages which have no bottom tab.
+@derive(std.Json)
+pub struct SectionPolicy {
+    pub guide: bool = false
+    pub receiver: bool = false
+    pub creator: bool = false
+    pub bookmarkPreview: bool = false
+    pub refresh: str = ""
+    pub refreshOnSave: bool = false
+}
+
+
+priv fn section_policies() -> Vec<SectionPolicy> {
+    [
+        SectionPolicy {}, SectionPolicy { refresh: "Saved", refreshOnSave: true },
+        SectionPolicy { refresh: "History" }, SectionPolicy {}, SectionPolicy {},
+        SectionPolicy { guide: true, bookmarkPreview: true },
+        SectionPolicy { creator: true }, SectionPolicy { receiver: true }
+    ]
+}
+
+// Rendering follows the actual section, including search and channel pages
+// which do not correspond to a button. A narrow, transient resize keeps the
+// previous view until the next layout event.
+pub enum BrowserContent { Wait, Shelves, Guide, Receiver }
+pub struct BrowserView {
+    pub content: BrowserContent
+    pub back: bool
+    pub selected: i64
+}
+
+pub fn browser_view(section: i64, width: f64, depth: u64) -> BrowserView {
+    let view = BrowserView { content: .Wait, back: depth > 0, selected: section }
+    if width < (WindowDefaults {}).minimumRenderWidth || section < 0 { return view }
+    let policies = section_policies()
+    if section.to_u64() >= policies.len() { return view }
+    let policy = policies[section.to_u64()]
+    view.content = if policy.receiver { .Receiver } else if policy.guide { .Guide } else { .Shelves }
+    view
+}
+
+// An embedded window keeps the runner's delegate and timer. This choice is
+// independent of whether playback is using native picture in picture.
+@derive(std.Json)
+pub struct HostPlan {
+    // Back to front. Keep overlays separate so they attach after control binding.
+    pub rootStack: Vec<str> = ["nav","tabs","browser","player"]
+    pub playerStack: Vec<str> = ["receiver","media","surface","topShade","bottomShade"]
+    pub overlays: Vec<str> = ["subtitleLayer","banner"]
+    pub overlayAnchor: str = "topShade"
+    pub inlineAnchor: str = "subtitleLayer"
+    pub startup: Vec<str>
+    pub captionMS: i64
+    pub controlsMS: i64
+}
+
+pub fn host_plan(window: WindowDefaults, embedded: bool) -> HostPlan {
+    let startup: Vec<str> = ["menus",if embedded { "embed" } else { "create" },
+        "navigation","browser","player","receiver","controls","initial","audio",
+        "captions","bindings","input","overlays","notifications"]
+    startup.push(if embedded { "observeHost" } else { "ownClock" })
+    startup.push("layout")
+    startup.push("home")
+    HostPlan {
+        startup, captionMS: window.pulseMS,
+        controlsMS: window.pulseMS*window.controlsEvery.to_i64()
+    }
+}
+
+// Resolve optional fields before any platform constructs the view hierarchy.
+pub fn configured_browser(model: Browser, embedded: bool, enabled: Vec<str>) -> Browser {
+    let result = model.clone()
+    result.host = host_plan(model.window,embedded)
+    result.controls.fields = []
+    for field in model.controls.fields {
+        if field.feature.is_empty() || enabled.contains(field.feature) {
+            result.controls.fields.push(field.clone())
+        }
+    }
+    result
+}

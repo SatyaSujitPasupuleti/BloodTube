@@ -1,0 +1,245 @@
+namespace tubecore
+
+@derive(std.Json)
+pub struct ChannelRow {
+    pub creator: str = ""
+    pub channel: str
+    pub titles: Vec<str>
+    pub topic: str
+    pub tuning: bool
+}
+
+@derive(std.Json)
+pub struct GuideState {
+    pub stations: Vec<ChannelRow>
+    pub row: u64
+    pub column: u64
+    pub capacity: u64
+    pub topics: str
+    pub creator: str = ""
+    pub stats: str = ""
+    pub saved: bool = false
+    pub titleSize: f64 = 20.0
+}
+
+@derive(std.Json)
+pub struct Listing {
+    pub artwork: bool = false
+    pub preview: bool = false
+    pub creator: str = ""
+    pub action: str
+    pub row: u64
+    pub column: u64
+    pub frame: u64
+    pub number: u64
+    pub tag: u64
+    pub topic: str
+    pub title: str
+    pub selected: bool
+    pub enabled: bool
+    pub accessibility: str
+}
+
+@derive(std.Json)
+pub struct GuideView {
+    pub cover: Vec<Listing> = []
+    pub queue: Vec<ShelfItem> = []
+    pub previewIndex: i64 = -1
+    pub clock: Vec<LabelSpec> = []
+    pub preview: Vec<LabelSpec> = []
+    pub eyebrow: str = ""
+    pub previewLabel: str = ""
+    pub labels: Vec<LabelSpec> = []
+    pub actions: Vec<ButtonSpec> = []
+    pub cells: Vec<Listing> = []
+    pub headers: Vec<str>
+    pub range: str = ""
+    pub previous: bool = false
+    pub next: bool = false
+    pub heading: str
+    pub help: str
+    pub retry: bool
+}
+
+pub fn listings(state: GuideState, waiting: bool) -> GuideView {
+    let result = GuideView {
+        clock: [LabelSpec { role: "clock", slot: 0, text: "", pointSize: 14.0, weight: 2,
+                           font: "digits", alignment: "center", color: 0xffdf9b }]
+        headers: ["CHANNEL","TOPIC PICK","RECENT UPLOAD","POPULAR"]
+        heading: if waiting { "Tuning your channels…" } else { "No channels available" }
+        help: if waiting { state.topics.clone() } else { "Try another topic or check your connection." }
+        retry: !waiting
+    }
+    if state.stations.is_empty() || state.capacity == 0 || state.capacity > 6 || state.row >= state.stations.len() {
+        result.labels.push(LabelSpec { text: result.heading.clone(), slot: 1, pointSize: 26.0, weight: 2 })
+        result.labels.push(LabelSpec { text: result.help.clone(), slot: 2, pointSize: 15.0 })
+        if result.retry { result.actions.push(ButtonSpec { action: "retry", event: "tab", toggle: true, title: "Try again", slot: 3, tag: 5 }) }
+        return result
+    }
+    let active = state.stations[state.row]
+    result.eyebrow = "CH ${101+state.row}    /    ${active.topic}"
+    let available = state.column < active.titles.len()
+    if available {
+        let title = active.titles[state.column]
+        result.previewLabel = "Play $title"
+        result.cover.push(Listing {
+            action: "preview", row: state.row, column: state.column, frame: 4,
+            number: 0, tag: 0, topic: "", title: "", selected: false, enabled: true,
+            preview: true, artwork: true, accessibility: result.previewLabel.clone()
+        })
+        result.preview = [
+            LabelSpec { slot: 5, text: result.eyebrow.clone(), pointSize: 12.0, uppercase: true, weight: 3,
+                        tracking: 1.5, color: 0xffda8e },
+            LabelSpec { slot: 6, text: title.clone(), hint: title.clone(), pointSize: if state.titleSize > 0.0 { state.titleSize } else { 20.0 },
+                        font: "Georgia-Bold", weight: 3, lines: 2, color: 0xfff8e9 }
+        ]
+    }
+    let start = state.row/state.capacity*state.capacity
+    let end = std.num.min(start+state.capacity,state.stations.len())
+    result.range = "CH   ${101+start} – ${100+end}"
+    result.previous = start > 0
+    result.next = end < state.stations.len()
+    let byline = if state.stats == "" { state.creator.clone() } else { "${state.creator}   •   ${state.stats}" }
+    result.labels = [
+        LabelSpec { text: byline, pointSize: 15.0, slot: 7, color: 0xd9ecff },
+        LabelSpec { text: "Channel Guide", pointSize: 18.0, weight: 2, slot: 10, color: -1 },
+        LabelSpec { text: result.range.clone(), pointSize: 14.0, weight: 2, slot: 11, alignment: "trailing" },
+        LabelSpec { text: "Popular among recent uploads", pointSize: 12.0, slot: 14, alignment: "trailing", color: 0xbad5ff }
+    ]
+    let i: u64 = 0
+    while i < result.headers.len() {
+        result.labels.push(LabelSpec { text: result.headers[i].clone(), pointSize: 12.0, slot: 16+i,
+            weight: 2, alignment: "center", color: 0xb0c5df,
+            hint: if i == 3 { "Most viewed among the remaining 16 recent uploads with view counts" } else { "" } })
+        i += 1
+    }
+    result.actions = [
+        ButtonSpec { action: "play", event: "preview", primary: true, enabled: available, title: "Play", slot: 8 },
+        ButtonSpec { action: "save", event: "save", enabled: available, title: if state.saved { "✓  In My List" } else { "+  My List" }, slot: 9 },
+        ButtonSpec { action: "page", event: "page", title: "‹", slot: 12, tag: -1, enabled: result.previous, size: 23, weight: 1, hint: "Previous channels" },
+        ButtonSpec { action: "page", event: "page", title: "›", slot: 13, tag: 1, enabled: result.next, size: 23, weight: 1, hint: "More channels" }
+    ]
+    let row = start
+    while row < end {
+        let source = state.stations[row]
+        let col: u64 = 0
+        while col < 4 {
+            let channel = col == 0
+            let enabled = col <= source.titles.len()
+            let title = if channel { source.channel.clone() }
+                else if enabled { source.titles[col-1].clone() }
+                else if source.tuning { "Tuning…" } else { "Unavailable" }
+            result.cells.push(Listing {
+                artwork: enabled && !channel
+                creator: if channel { source.creator.clone() } else { "" }
+                action: if channel { "channel" } else if enabled { "choose" } else { "" }
+                row, column: if channel { 0 } else { col-1 }, frame: 20+(row-start)*4+col
+                number: if channel { 101+row } else { 0 }, tag: if channel { row } else { row*3+col-1 }
+                topic: source.topic.clone(), selected: enabled && !channel && state.row == row && state.column+1 == col
+                accessibility: "${source.channel}, ${result.headers[col]}, $title", title, enabled
+            })
+            col += 1
+        }
+        row += 1
+    }
+    result
+}
+
+// Cell tags identify one of three programs. A second selection opens the
+// program. Keyboard movement only changes focus, even at a grid boundary.
+pub enum GuideFocus { Ignore, Play, Select(i64,i64) }
+pub fn guide_focus(row: i64, column: i64, dy: i64, dx: i64, tag: i64, counts: [i64]) -> GuideFocus {
+    if counts.is_empty() { return .Ignore }
+    if tag >= 0 {
+        let r = tag/3
+        let c = tag%3
+        if r >= counts.len().to_i64() || c >= counts[r.to_u64()] { return .Ignore }
+        if r == row && c == column { return .Play }
+        return .Select(r,c)
+    }
+    let r = guide_step(row,dy,counts.len().to_i64())
+    let width = counts[r.to_u64()]
+    if width <= 0 { return .Ignore }
+    .Select(r,guide_step(column,dx,width))
+}
+
+// The host supplies localized counts and keeps the corresponding video
+// handles in row-major order. Resolve the preview only after validating both
+// coordinates against the latest station results.
+@derive(std.Json)
+pub struct GuideProgram {
+    pub title: str
+    pub channel: str
+    pub id: str
+    pub creator: str
+    pub stats: str
+}
+
+@derive(std.Json)
+pub struct GuidePage {
+    pub programs: Vec<Vec<GuideProgram>> = []
+    pub pending: Vec<str>
+    pub topics: Vec<str>
+    pub shelves: Vec<str>
+    pub finished: Vec<bool>
+    pub row: u64
+    pub column: u64
+    pub capacity: u64
+    pub titleSize: f64
+}
+
+pub fn guide_page(input: GuidePage, saved: Vec<str>) -> GuideView {
+    let state = GuideState { row: input.row, column: input.column, capacity: input.capacity,
+        stations: [], topics: "", titleSize: input.titleSize }
+    for shelf in input.shelves {
+        if !state.topics.is_empty() { state.topics.push("   ·   ") }
+        state.topics.push(shelf)
+    }
+    let queue: Vec<ShelfItem> = []
+    let preview: i64 = -1
+    for programs in input.programs {
+        let row = state.stations.len()
+        let topic = if row < input.topics.len() { input.topics[row].clone() } else { "" }
+        let station = ChannelRow { topic, channel: "", titles: [], tuning: false }
+        for program in programs {
+            if station.titles.is_empty() {
+                station.channel = program.channel.clone()
+                station.creator = program.creator.clone()
+                station.tuning = input.pending.contains(program.creator)
+            }
+            if row == input.row && station.titles.len() == input.column {
+                preview = queue.len().to_i64()
+                state.creator = program.channel.clone()
+                state.stats = program.stats.clone()
+                state.saved = !program.id.is_empty() && saved.contains(program.id)
+            }
+            queue.push(ShelfItem { group: row, row: station.titles.len() })
+            station.titles.push(program.title.clone())
+        }
+        state.stations.push(station)
+    }
+    let view = listings(state,input.finished.contains(false))
+    view.queue = queue
+    if !view.cells.is_empty() { view.previewIndex = preview }
+    view
+}
+
+pub fn guide_document(input: [u8]) -> str {
+    let root = std.json.Value.parse_bytes(input) ?? return ""
+    let page = root.get_view("page") ?? return ""
+    let request = std.json.decode<GuidePage>(page.encode()) ?? return ""
+    if root.get_view("rows") is .Some(rows) {
+        request.programs = []
+        for group in display_rows(rows) {
+            let programs: Vec<GuideProgram> = []
+            for row in group {
+                programs.push(GuideProgram { id: row.id.clone(), title: row.title.clone(),
+                    channel: row.channel.clone(), creator: row.channelID.clone(), stats: row.stats.clone() })
+            }
+            request.programs.push(programs)
+        }
+    }
+    let entries = root.get_view("saved") ?? return ""
+    let saved = index_entries(entries,library_identity("Saved"),"")
+    std.json.encode(guide_page(request,saved.ids))
+}

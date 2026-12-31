@@ -1,0 +1,186 @@
+namespace tubecore
+
+test "inspector preserves localized counts and announces errors only on discussion" {
+    let data = InspectorData { uploader: "News", handle: "@news", subscribers: "1,002 subscribers", error: "Unavailable" }
+    let view = inspector(data,false)
+    assert view.channel == "News" && view.byline == "@news   ·   1,002 subscribers"
+    assert !view.retry && view.announcement.is_empty()
+    assert inspector(data,true).retry && inspector(data,true).announcement == "Unavailable"
+}
+
+test "creator and pinned badges retain order and blank authors have a fallback" {
+    let data = InspectorData { comments: [
+        DiscussionEntry { author: "", creator: true, pinned: true, text: "First", age: "", likes: "" }
+    ] }
+    let view = inspector(data,true)
+    assert view.lines[1].text == "YouTube user   ·   Creator   ·   Pinned"
+    assert view.lines[2].text == "First" && view.lines[3].text == " "
+}
+
+test "comments fetch once on selection and require explicit retry on failure" {
+    let data = InspectorData { channelId: "UCSMOQeBJ2RAnuFungnQOxLg" }
+    assert inspector(data,false).canVisit && !inspector(data,false).fetch
+    assert inspector(data,true).fetch
+    data.loading = true
+    assert !inspector(data,true).fetch
+    data.loading = false
+    data.loaded = true
+    assert !inspector(data,true).fetch
+    data.loaded = false
+    data.error = "Offline"
+    assert !inspector(data,true).fetch && inspector(data,true).retry
+}
+
+test "discussion caches hidden responses and never delivers after detaching" {
+    let start = discussion_step(DiscussionEvent { event: "comments" })
+    assert start.fetch && start.state.loading
+    let hidden = discussion_step(DiscussionEvent { event: "about", state: start.state.clone() })
+    let cached = discussion_step(DiscussionEvent { event: "success", state: hidden.state.clone(), token: 1 })
+    assert cached.accept && !cached.render && cached.state.loaded
+    let show = discussion_step(DiscussionEvent { event: "comments", state: cached.state.clone() })
+    assert show.render && !show.fetch
+    let closed = discussion_step(DiscussionEvent { event: "close", state: hidden.state.clone() })
+    assert closed.cancel
+    let late = discussion_step(DiscussionEvent { event: "success", state: closed.state.clone(), token: 1 })
+    assert !late.accept && !late.render
+}
+
+test "retry starts a fresh generation and rejects stale and repeated replies" {
+    let start = discussion_step(DiscussionEvent { event: "comments" })
+    let fail = discussion_step(DiscussionEvent { event: "unavailable", state: start.state.clone(), token: 1 })
+    assert fail.accept && !fail.state.error.is_empty()
+    assert !discussion_step(DiscussionEvent { event: "comments", state: fail.state.clone() }).fetch
+    let retry = discussion_step(DiscussionEvent { event: "retry", state: fail.state.clone() })
+    assert retry.fetch && retry.state.generation == 2 && retry.state.error.is_empty()
+    assert !discussion_step(DiscussionEvent { event: "failure", state: retry.state.clone(), token: 1 }).accept
+    let done = discussion_step(DiscussionEvent { event: "success", state: retry.state.clone(), token: 2 })
+    assert done.accept && done.render
+    assert !discussion_step(DiscussionEvent { event: "failure", state: done.state.clone(), token: 2 }).accept
+}
+
+test "creator lookup opens only a valid channel for the original visible page" {
+    let lookup = CreatorLookup { video: "aqz-KE-bpKQ" }
+    assert creator_action(lookup,false).action == "resolve"
+    let request = creator_action(lookup,false)
+    assert request.extract.args[4] == "--no-playlist" && request.extract.args[6] == "https://www.youtube.com/watch?v=aqz-KE-bpKQ"
+    assert command_order(request.commands) == "disable,resolve"
+    assert creator_action(lookup,true).action == "error"
+    lookup.channel = "UCSMOQeBJ2RAnuFungnQOxLg"
+    assert creator_action(lookup,false).action == "open"
+    assert creator_action(lookup,true).action == "open"
+    assert command_order(creator_action(lookup,true).commands) == "enable,bind,open"
+    lookup.visible = false
+    assert creator_action(lookup,true).action == "ignore"
+    lookup.visible = true
+    lookup.current = 1
+    assert command_order(creator_action(lookup,true).commands) == "enable"
+    assert creator_action(lookup,true).action == "ignore"
+    assert creator_action(CreatorLookup {},false).action == "ignore"
+}
+
+test "detail counts preserve native digits and the inspector header meets its scroll view" {
+    assert detail_count(0,"0","view") == "0 views"
+    assert detail_count(1,"1","like") == "1 like"
+    assert detail_count(1200,"1 200","subscriber") == "1 200 subscribers"
+    assert detail_count(-1,"-1","comment").is_empty()
+    let commands = [0.0f64; 100]
+    let frames = [0.0f64; 28]
+    inspector_frames(344.0,400.0,mut frames)
+    assert chrome(344.0,400.0,5,mut commands) == 4
+    assert commands[4] == frames[25] && commands[32]+commands[34] == frames[25]
+}
+
+test "inspector docks beside playback and overlays the receiver without resizing it" {
+    let frames = [0.0f64; 108]
+    window_layout(1200.0,800.0,6,false,false,true,mut frames)
+    inspector_split(6,false,mut frames)
+    assert frames[30] == 840.0 && frames[104] == 840.0 && frames[106] == 360.0
+    assert frames[105] == frames[29] && frames[107] == frames[31]
+    window_layout(1200.0,800.0,6,true,false,true,mut frames)
+    inspector_split(6,true,mut frames)
+    assert frames[30] == 951.0 && frames[104]+frames[106] == 982.0
+}
+
+test "inspector controls bind to the correct layout slots and active tab" {
+    let view = inspector(InspectorData {},true)
+    assert view.tabEvents[view.selectedTab] == "comments" && view.layout.len() == 7
+    assert view.labels[0].role == view.layout[0] && view.labels[1].color == -9
+    assert view.buttons[0].action == view.layout[2] && view.buttons[0].title == "×"
+    assert view.buttons[1].action == view.layout[3] && !view.buttons[1].enabled
+    assert view.buttons[2].action == view.layout[4] && view.buttons[2].size == 14
+}
+
+test "visiting the channel cancels pending comments before dismissal and rejects late completions" {
+    let root = std.json.Value.parse("{}") ?? return
+    let data = InspectorData { channelId: "UCSMOQeBJ2RAnuFungnQOxLg", uploader: "Studio" }
+    let opening = InspectorSession { id: "aqz-KE-bpKQ", data }
+    let start = inspector_event(InspectorEvent { state: opening, event: "comments" },root)
+    assert command_order(start.commands) == "render,fetch"
+    let visit = inspector_event(InspectorEvent { state: start.state, event: "visit" },root)
+    assert command_order(visit.commands) == "cancel,dismiss,channel" && visit.title == "Studio"
+    let late = inspector_event(InspectorEvent { state: visit.state, event: "success", token: 1 },root)
+    assert late.state.discussion.closed && late.views.is_empty() && late.commands.is_empty()
+}
+
+test "malformed comment pairs offer a retry without installing a partial document" {
+    let root = std.json.Value.parse("{}") ?? return
+    let start = inspector_event(InspectorEvent { event: "comments" },root)
+    let reply = inspector_event(InspectorEvent { state: start.state, event: "success", token: 1, likes: ["1 like"] },root)
+    assert reply.views[0].retry && !reply.state.discussion.loaded && reply.state.data.comments.is_empty()
+}
+
+test "inspector decides the order and noun independently of localized digits" {
+    let input = std.json.Value.parse(r#"{"metadata":{"channel_follower_count":1,"view_count":12200,"like_count":-1,"comment_count":2},"digits":{"like_count":"-1","comment_count":"٢","view_count":"12 200","channel_follower_count":"١"}}"#)?
+    let result = inspector_event(InspectorEvent { event: "open" },input)
+    assert result.views[0].byline == "١ subscriber"
+    assert result.views[0].lines[0].text == "12 200 views   ·   ٢ comments"
+    let invalid = std.json.Value.parse(r#"{"metadata":{"like_count":"1","comment_count":null,"view_count":123},"digits":{"like_count":"1","comment_count":"2"}}"#)?
+    let fallback = inspector_event(InspectorEvent { event: "open" },invalid)
+    assert fallback.views[0].lines.len() == 1 && fallback.views[0].lines[0].text == "No description provided."
+    assert classic_color(fallback.views[0].lines[0].color.to_f64(),1.0) is .Label
+    assert classic_color(result.views[0].lines[0].color.to_f64(),1.0) is .Secondary
+}
+
+test "only a successful comment process with a matching payload may install a document" {
+    let rows = std.json.Value.parse(r#"{"rows":[{"text":"good","like_count":1}]}"#)?
+    let start = inspector_event(InspectorEvent { event: "comments" },rows)
+    let reply = InspectorEvent { state: start.state, event: "delivery", token: 1, likes: ["١"] }
+    let missing = inspector_event(reply.clone(),rows)
+    assert missing.views[0].retry && missing.state.data.comments.is_empty()
+    reply.status = 1
+    assert inspector_event(reply.clone(),rows).views[0].retry
+    reply.status = 0
+    let loaded = inspector_event(reply.clone(),rows)
+    assert loaded.state.data.comments[0].likes == "١ like"
+    reply.token = 0
+    assert inspector_event(reply.clone(),rows).commands.is_empty()
+    reply.token = 1
+    reply.likes = []
+    assert inspector_event(reply.clone(),rows).views[0].retry
+    let empty = std.json.Value.parse(r#"{"rows":[]}"#)?
+    let done = inspector_event(move reply,empty)
+    assert done.state.discussion.loaded && !done.views[0].retry
+    assert done.views[0].announcement == "No public comments to show."
+}
+
+test "public inspector skips foreign responses and shares header labels with native views" {
+    let output = r#"{"id":"abcdefghijk","channel":" Orbit ","uploader_id":"@orbit","upload_date":"20241002","channel_follower_count":42,"view_count":1,"like_count":-1}"#
+    assert inspect_watch("abcdefghijl",output) is .None
+    assert inspect_watch("../bad",output) is .None
+    let plan = inspect_watch("abcdefghijk",output) ?? InspectorPlan { state: InspectorSession {} }
+    assert plan.state.data.date == "2024-10-02"
+    assert plan.state.data.counts[0] == "1 view" && plan.state.data.counts[1].is_empty()
+    let view = plan.views[0]
+    assert view.labels[0].text == "Orbit" && view.labels[0].hint == view.channel
+    assert view.labels[1].text == "@orbit   ·   42 subscribers" && view.labels[1].hint == view.byline
+}
+
+test "a matching generation is insufficient when the video changed" {
+    let panel = InspectorSession { id: "abcdefghijk" }
+    let loading = inspector_event(InspectorEvent { event: "comments", state: panel },std.json.Value.Null)
+    let rejected = inspect_comments(loading.state.clone(),"abcdefghijl",1,"[]")
+    assert rejected.commands.is_empty() && rejected.state.discussion.loading
+    let event = InspectorEvent { event: "delivery", state: loading.state, id: "abcdefghijl", token: 1, status: 0 }
+    let rejected_native = inspector_event(move event,std.json.Value.parse(r#"{"rows":[]}"#)?)
+    assert rejected_native.commands.is_empty() && rejected_native.state.discussion.loading
+}

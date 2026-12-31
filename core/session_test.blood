@@ -1,0 +1,117 @@
+namespace tubecore
+
+test "switching stations retains opt-in while regular videos reset background permission" {
+    let state = OpenVideo {
+        picture: false, system_active: false, has_controller: false, floating: false,
+        browsing: false, has_queue: true, current_live: true, next_live: true, background: true
+    }
+    assert open_video(state).background && open_video(state).queue is .Station
+    state.next_live = false
+    assert !open_video(state).background && open_video(state).queue is .Keep
+    state.picture = true
+    assert open_video(state).surface is .ResetPlayer
+    assert open_video(state).queue is .Browser
+    state.system_active = true
+    assert open_video(state).surface is .StopPicture
+    assert metadata_action(9,10,true,false) is .Ignore
+    assert metadata_action(10,10,false,true) is .Skip
+}
+
+test "the presentation clock and overlays respect fullscreen and live tuning" {
+    let state = DeckState {
+        ready: true, paused: false, duration: 3700.0, position: 61.3,
+        resolution: true, author: true, cinema: true, overlay_hidden: true,
+        live: false, width: 960.0, height: 550.0
+    }
+    let view = deck_view(state)
+    assert view.playing && view.seekable && view.clock == "1:01 / 61:40"
+    assert view.author is .Preserve
+    state.duration = 0.0
+    state.live = true
+    state.cinema = false
+    assert deck_view(state).clock == "LIVE" && deck_view(state).author is .Hide
+    assert caption_inset(false,false,true,false) == 92.0
+    assert caption_inset(true,false,true,false) == 155.0
+    assert caption_inset(true,true,true,false) == 24.0
+}
+
+test "queue navigation is bound to the chosen source, including station rollover" {
+    let state = OpenVideo {
+        picture: false, system_active: false, has_controller: false, floating: false,
+        browsing: false, has_queue: true, current_live: false, next_live: false, background: false
+    }
+    let request = QueueRequest {
+        context: state, id: "00000000002", browser: ["00000000002"],
+        previous: ["00000000001","00000000002","00000000003"], station: ["00000000001","00000000002"]
+    }
+    let held = playback_queue(request)
+    assert held.previous && held.next && held.forward == 2 && held.backward == 0
+    request.context.browsing = true
+    let opened = playback_queue(request)
+    assert opened.source == "browser" && !opened.previous && !opened.next
+    request.context.next_live = true
+    let live = playback_queue(request)
+    assert live.live && live.next && live.forward == 2 && live.backward == 0
+    request.context.picture = true
+    request.context.system_active = true
+    assert playback_queue(request).surface == "defer"
+}
+
+test "only a playing resolution permits the author and only loading affects departure" {
+    let hd = player_status(.Playing,1080)
+    assert hd.resolution == 1080 && hd.title == "1080p" && !hd.loading
+    assert player_status(.Playing,0).resolution == 0
+    assert player_status(.Loading,1080).loading && player_status(.Loading,1080).resolution == 0
+    assert !player_status(.Direct,1080).loading
+    assert player_status(.Error,1080).resolution == 0
+    assert player_status(.PictureTimeout,1080).resolution == 0
+}
+
+test "dragging holds the seek thumb while the clock and replay button update" {
+    let state = DeckState {
+        ready: true, paused: false, ended: true, dragging: true, duration: 61.0, position: 61.0,
+        resolution: true, author: true, cinema: false, overlay_hidden: false,
+        live: false, width: 960.0, height: 550.0
+    }
+    let end = deck_view(state)
+    assert end.controls && !end.playing && !end.updateTimeline && end.clock == "1:01 / 1:01"
+    assert end.detail_x == 20.0 && end.detail_height == 22.0
+    state.dragging = false
+    state.ready = false
+    let loading = deck_view(state)
+    assert loading.updateTimeline && !loading.controls && !loading.seekable
+}
+
+test "metadata binding begins only after the current item's tracks and controls are ready" {
+    let reply = MediaReply { token: 4, generation: 5, live: false, found: true }
+    assert bind_media(reply).commands.is_empty()
+    reply.token = 5
+    reply.found = false
+    assert bind_media(reply).commands[0] == "error"
+    reply.live = true
+    assert bind_media(reply).commands[0] == "skip"
+    reply.found = true
+    assert !bind_media(reply).authorEnabled
+    reply.creator = "UCSMOQeBJ2RAnuFungnQOxLg"
+    let plan = bind_media(reply)
+    assert plan.authorEnabled && plan.commands[0] == "accept"
+    assert plan.commands[5] == "captions" && plan.commands[6] == "streams"
+    assert plan.commands[7] == "audio" && plan.commands[8] == "begin"
+}
+
+test "browsing a different shelf cannot replace a retained playback queue" {
+    let request = QueueRequest {
+        context: OpenVideo { system_active: false, has_controller: false, floating: false,
+            browsing: true, has_queue: false, current_live: false, background: false }
+        id: "00000000001", previous: [], station: [], browser: ["00000000001","00000000002"]
+    }
+    let opened = playback_queue(request)
+    request.previous = opened.ids
+    request.context.browsing = false
+    request.context.has_queue = true
+    request.browser = ["00000000003"]
+    request.id = "00000000002"
+    let held = playback_queue(request)
+    assert held.ids.len() == 2 && held.ids[0] == "00000000001"
+    assert held.backward == 0 && held.previous && !held.next
+}

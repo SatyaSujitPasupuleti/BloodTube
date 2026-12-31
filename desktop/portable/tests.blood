@@ -1,0 +1,401 @@
+namespace tubedesktop
+
+test "native search and favorites" {
+    let s = State {}
+    on(mut s, .Topic("Astronomy"))
+    assert s.busy && s.query == "Astronomy"
+    s.busy = false
+    let row = parse_row("{\"id\":\"abcdefghijk\",\"title\":\"Example\"}")
+    assert row is .Some(_)
+    if row is .Some(item) { s.results.push(move item) }
+    on(mut s, .Save(0))
+    on(mut s, .Save(0))
+    assert s.saved.len() == 1
+    on(mut s, .Favorites)
+    on(mut s, .Play(0))
+    assert s.command is .Some(.Load(_))
+    on(mut s, .Save(0))
+    assert s.saved.len() == 0
+    assert parse_row("{\"id\":\"bad;command\"}") is .None
+}
+
+test "native view builds without a display" {
+    let scene = ui.Scene.open<Msg>(1024, 960.0, 680.0)
+    let shell = ui.FakeShell {}
+    let s = State {}
+    let _ = scene.step_with(s, mut shell, ui.OutlineText {}, draw)
+}
+
+test "headless libmpv control roundtrip" {
+    provide { Player } {
+        if Player.create() is .Some(h) {
+            defer Player.destroy(h)
+            assert prepare(h, true)
+            let s = State {}
+            apply(h, mut s, .Float)
+            assert flag(h, c"ontop") && flag(h, c"keepaspect")
+            assert !flag(h, c"auto-window-resize")
+            s.floating = true
+            apply(h, mut s, .Float)
+            assert !flag(h, c"ontop") && flag(h, c"auto-window-resize")
+            s.floating = false
+            apply(h, mut s, .Mute)
+            assert flag(h, c"mute")
+            apply(h, mut s, .Pause)
+            assert flag(h, c"pause")
+            apply(h, mut s, .Pause)
+            refresh(h, mut s)
+            enforce(h, mut s, false, 1)
+            enforce(h, mut s, false, 700000001)
+            assert flag(h, c"pause")
+            apply(h, mut s, .Stop)
+            assert s.playing.is_empty()
+        } else { assert false }
+    }
+}
+
+test "station snapshots the results and stops after a failed rotation" {
+    let s = State {}
+    for id in ["abcdefghij1","abcdefghij2","abcdefghij1"] {
+        s.results.push(Video { id: id.clone(), title: "Example", author: "" })
+    }
+    tune(mut s, 7)
+    assert s.station.active && s.station.order.len() == 2
+    s.results = []
+    advance_station(mut s, false)
+    let last = s.station.order[1]
+    advance_station(mut s, false)
+    assert s.station.order[0] != last
+    advance_station(mut s, true)
+    advance_station(mut s, true)
+    assert !s.station.active
+}
+
+test "quality changes preserve the current position" {
+    let s = State { playing: "abcdefghijk", position: 93 }
+    on(mut s, .Quality(2160))
+    assert s.height == 2160 && s.resume == 93
+    assert s.command is .Some(.Load(_))
+}
+
+test "floating video fits landscape and portrait bounds" {
+    assert float_scale(3840.0, 2160.0) == 416.0 / 3840.0
+    assert float_scale(1080.0, 1920.0) == 260.0 / 1920.0
+    assert float_scale(0.0, 0.0) == 1.0
+}
+
+priv fn pending_search(mut s: State) -> tubecore.ShelfFetch {
+    assert s.pending is .Some(_)
+    s.pending.take() ?? tubecore.ShelfFetch { token: -1, index: 0, extract: tubecore.ExtractRequest {}, creators: false }
+}
+
+test "portable search uses shared request arguments and rejects stale and duplicate deliveries" {
+    let s = State {}
+    on(mut s,.Topic("Old"))
+    let old = pending_search(mut s)
+    on(mut s,.Topic("Current"))
+    let current = pending_search(mut s)
+    assert current.token > old.token && current.extract.seconds == 45
+    assert current.extract.args.contains("ytsearch16:Current") && current.extract.args.contains("--ignore-config")
+    receive_search(mut s,ShelfReply { token: old.token, index: old.index, error: "old" })
+    assert s.busy && s.status == "Searching…"
+    let video = parse_row(r#"{"id":"abcdefghijk","title":"Current","channel":"Creator"}"#) ?? Video { id: "", title: "", author: "" }
+    receive_search(mut s,ShelfReply { token: current.token, index: current.index, rows: [video] })
+    assert !s.busy && s.results[0].author == "Creator"
+    receive_search(mut s,ShelfReply { token: current.token, index: current.index, error: "duplicate" })
+    assert s.results.len() == 1 && s.status == "1 video"
+    on(mut s,.Topic("Missing"))
+    let missing = pending_search(mut s)
+    receive_search(mut s,ShelfReply { token: missing.token, index: missing.index, error: "empty" })
+    assert !s.busy && s.results.is_empty() && s.status == "empty"
+}
+
+test "guide uses real station selection, ranking, saves and late delivery protection" {
+    let s = State { query: "Space" }
+    on(mut s,.Guide)
+    let request = pending_search(mut s)
+    assert request.creators && request.extract.args.contains("ytsearch16:Space")
+    let first = Video { id: "abcdefghijk", title: "Launch", author: "Orbit", creator: "UC0000000000000000000001" }
+    let second = Video { id: "12345678901", title: "Space", author: "Sky", creator: "UC0000000000000000000002" }
+    receive_search(mut s,ShelfReply { token: request.token, index: 0, rows: [first.clone(),first,second] })
+    let uploads = pending_search(mut s)
+    assert uploads.station && s.guide.stations.len() == 2
+    assert guide_view(s).cells[2].title == "Tuning…"
+    receive_search(mut s,ShelfReply { token: uploads.token, index: 0, station: true,
+        uploads: r#"[{"id":"abcdefghijk"},{"id":"abcdefghij2","title":"New"},{"id":"abcdefghij3","title":"Old","view_count":1},{"id":"abcdefghij4","title":"Hit","view_count":9}]"# })
+    let pending = pending_search(mut s)
+    assert pending.index == 1 && s.guide.stations[0][2].title == "Hit"
+    on(mut s,.Select(2))
+    let plan = guide_view(s)
+    assert plan.cover[0].column == 2 && plan.cover[0].accessibility == "Play Hit"
+    on(mut s,.GuideSave)
+    assert s.dirty && s.saved[0].id == "abcdefghij4"
+    on(mut s,.GuideSave)
+    assert s.saved.is_empty()
+    on(mut s,.Select(2))
+    assert s.command is .Some(.Load(_))
+    let scene = ui.Scene.open<Msg>(1024,960.0,680.0)
+    let shell = ui.FakeShell {}
+    let _ = scene.step_with(s,mut shell,ui.OutlineText {},draw)
+    on(mut s,.Channel(1))
+    let channel = pending_search(mut s)
+    assert channel.token > pending.token && s.progress.tab == 4
+    receive_search(mut s,ShelfReply { token: pending.token, index: 1, station: true })
+    assert s.busy && s.guide.stations.is_empty()
+}
+
+test "first launch, invalid edits and cancellation keep featured preferences consistent" {
+    let s = State {}
+    on(mut s,.Home("launch"))
+    assert s.home.editor is .Some(_) && !s.home.valid && !s.busy
+    let scene = ui.Scene.open<Msg>(1024,960.0,680.0)
+    let shell = ui.FakeShell {}
+    let _ = scene.step_with(s,mut shell,ui.OutlineText {},draw)
+    on(mut s,.Home("cancel"))
+    assert s.home.editor is .None && s.home.names.len() == 3 && s.home.dirty
+    let initial = pending_search(mut s)
+    s.home.dirty = false
+    on(mut s,.Home("edit"))
+    on(mut s,.Custom("One, Two, Three, Four"))
+    assert !s.home.valid
+    on(mut s,.Home("finish"))
+    assert s.home.editor is .Some(_) && !s.home.dirty
+    on(mut s,.Home("cancel"))
+    assert s.home.names.len() == 3 && s.progress.token == initial.token && !s.home.dirty
+    let restored = State {}
+    restored.home.names = s.home.names.clone()
+    on(mut restored,.Home("launch"))
+    assert restored.home.editor is .None && restored.busy && !restored.home.dirty
+}
+
+test "featured uses preset queries and a stable mixed queue across multiple replies" {
+    let s = State {}
+    on(mut s,.Home("launch"))
+    on(mut s,.Preset("Science"))
+    on(mut s,.Custom("science, Paper craft, Paper Craft"))
+    assert s.home.valid && s.home.status == "2 of 6 selected"
+    on(mut s,.Home("finish"))
+    let first = pending_search(mut s)
+    assert first.extract.args.contains("ytsearch16:science explained")
+    let a = Video { id: "abcdefghijk", title: "Physics", author: "Orbit" }
+    let b = Video { id: "12345678901", title: "Folding", author: "Crafts" }
+    receive_search(mut s,ShelfReply { token: first.token, index: 0, rows: [a.clone()] })
+    let second = pending_search(mut s)
+    assert s.busy && second.index == 1 && second.extract.args.contains("ytsearch16:Paper craft")
+    receive_search(mut s,ShelfReply { token: first.token, index: 0, error: "duplicate" })
+    assert s.pending is .None && s.results.len() == 1
+    receive_search(mut s,ShelfReply { token: second.token, index: 1, rows: [a,b] })
+    assert !s.busy && s.home.shelves[0].title == "For You" && s.results.len() == 2
+    let scene = ui.Scene.open<Msg>(1024,960.0,680.0)
+    let shell = ui.FakeShell {}
+    let _ = scene.step_with(s,mut shell,ui.OutlineText {},draw)
+    on(mut s,.Save(1))
+    assert s.saved[0].id == s.results[1].id
+    on(mut s,.Home("launch"))
+    let old = pending_search(mut s)
+    on(mut s,.Topic("Music"))
+    receive_search(mut s,ShelfReply { token: old.token, index: 0, error: "stale" })
+    assert s.progress.tab == 3 && s.busy && s.status == "Searching…"
+}
+
+test "direct links use a validated playback ID and keep the previous results" {
+    let s = State {}
+    s.results.push(Video { id: "12345678901", title: "Previous", author: "" })
+    on(mut s,.Topic(" https://youtu.be/aqz-KE-bpKQ?t=40 "))
+    assert s.pending is .None && !s.busy && s.history.is_empty()
+    if s.command.take() is .Some(.Load(id)) { assert id == "aqz-KE-bpKQ" }
+    else { assert false }
+    assert s.results[0].title == "Previous"
+    on(mut s,.Topic("https://example.org/watch?v=aqz-KE-bpKQ"))
+    assert s.pending is .Some(_) && s.command is .None
+}
+
+test "history, subscriptions and favorites retain independent identities" {
+    let s = State {}
+    let first = Video { id: "abcdefghijk", title: "Launch", author: "Orbit", creator: "UC0000000000000000000001" }
+    let next = Video { id: "12345678901", title: "Gravity", author: "Orbit", creator: first.creator.clone() }
+    s.results = [first.clone(),next.clone()]
+    edit_collection(mut s,"watched",first.clone())
+    edit_collection(mut s,"watched",next.clone())
+    edit_collection(mut s,"watched",first.clone())
+    on(mut s,.History)
+    assert s.history_dirty && visible_rows(s).len() == 2 && visible_rows(s)[0].id == first.id
+    on(mut s,.Follow(1))
+    on(mut s,.Save(0))
+    assert s.saved.len() == 1 && s.subscriptions.len() == 1 && s.subscriptions_dirty
+    on(mut s,.Follow(0))
+    assert s.subscriptions.is_empty() && s.saved[0].title == "Launch"
+    on(mut s,.Follow(0))
+    on(mut s,.Subscriptions)
+    assert visible_rows(s).len() == 1 && visible_rows(s)[0].author == "Orbit"
+    let scene = ui.Scene.open<Msg>(1024,960.0,680.0)
+    let shell = ui.FakeShell {}
+    let _ = scene.step_with(s,mut shell,ui.OutlineText {},draw)
+    on(mut s,.Author(0))
+    assert s.collection is .Results && s.progress.tab == 4 && s.progress.channelID == first.creator
+    let job = pending_search(mut s)
+    receive_search(mut s,ShelfReply { token: job.token, index: job.index, rows: [Video { id: next.id, title: next.title, author: "" }] })
+    assert s.results[0].author == "Orbit" && s.results[0].creator == first.creator
+}
+
+test "changing results while watching preserves the original playback queue" {
+    let s = State {}
+    s.results.push(Video { id: "abcdefghijk", title: "One", author: "" })
+    s.results.push(Video { id: "lmnopqrstuv", title: "Two", author: "" })
+    on(mut s,.Play(0))
+    assert s.navigation.next && !s.navigation.previous
+    s.results = []
+    on(mut s,.Step(1))
+    assert s.navigation.previous && !s.navigation.next
+    assert s.status == "Playing in mpv · Two"
+    on(mut s,.Step(1))
+    assert s.status == "Playing in mpv · Two"
+    on(mut s,.Step(-1))
+    assert s.status == "Playing in mpv · One"
+}
+
+test "portable topic and toolbar materials follow Classic colors" {
+    let idle = key_material(true,false)
+    let active = key_material(true,true)
+    let standard = key_material(false,false)
+    assert idle.radius == 7.0 && standard.radius == 6.0
+    assert idle.color == .Some(ui.Color.from_rgb(0x263d57,1.0))
+    assert active.color == .Some(ui.Color.from_rgb(0xffffff,1.0))
+    assert standard.border == .Some(ui.Color.from_rgb(0x3c577b,1.0))
+    if active.gradient is .Some(ramp) {
+        assert ramp.vertical && ramp.from == ui.Color.from_rgb(0x80b4f5,1.0)
+        assert ramp.to == ui.Color.from_rgb(0x155cae,1.0)
+    } else { assert false }
+}
+
+test "interactive worker results retain their original search generation" {
+    let s = State {}
+    on(mut s,.Topic("Original"))
+    let old = pending_search(mut s)
+    on(mut s,.Topic("Replacement"))
+    let current = pending_search(mut s)
+    let row = Video { id: "abcdefghijk", title: "Earlier result", author: "Orbit" }
+    receive_search(mut s,keyword_reply(old,.Found([row])))
+    assert s.busy && s.results.is_empty()
+    receive_search(mut s,keyword_reply(current,.Failed("Missing bdlp helper")))
+    assert !s.busy && s.results.is_empty() && s.status == "Missing bdlp helper"
+}
+
+priv fn station_fixture(token: i64) -> ShelfReply {
+    ShelfReply { token, index: 0, station: true, uploads: r#"[{"id":"abcdefghij1","title":"One"},{"id":"abcdefghij2","title":"Two"},{"id":"abcdefghij1","title":"Repeated"},{"id":"abcdefghij3","live_status":"is_upcoming"},{"id":"abcdefghij4","is_live":true}]"# }
+}
+
+test "TV channel changes supersede outstanding fetches and reuse recorded lineups" {
+    let s = State {}
+    install_receiver(mut s,["Space","Nature"],42)
+    on(mut s,.TV("tune",0))
+    let old = s.tv.request
+    assert s.tv.pending is .Some(_) && s.tv.prompt is .None
+    on(mut s,.TV("step",1))
+    let current = s.tv.request
+    assert current > old && s.tv.state.topic == 1
+    receive_station(mut s,station_fixture(old))
+    assert !s.station.active && s.tv.cache.len() == 0
+    receive_station(mut s,station_fixture(current))
+    assert s.station.active && s.station.videos.len() == 2 && s.tv.cache.len() == 1
+    assert s.command is .Some(.Load(_))
+    on(mut s,.Next)
+    assert s.station.slot == 1
+    s.playing = s.station.videos[s.station.order[1]].id.clone()
+    on(mut s,.Next)
+    assert s.station.slot == 0 && s.station.videos[s.station.order[0]].id != s.playing
+    on(mut s,.TV("step",1))
+    assert s.tv.state.topic == 0
+    let _ = s.tv.pending.take()
+    on(mut s,.TV("step",-1))
+    assert s.tv.pending is .None && s.station.active && s.tv.state.topic == 1
+    on(mut s,.TV("tune",0))
+    let token = s.tv.request
+    on(mut s,.Control(.Stop))
+    receive_station(mut s,station_fixture(token))
+    assert !s.tv.state.active && !s.station.active && s.command is .Some(.Stop)
+}
+
+test "TV starts before first-run preferences and can add and watch a new feed" {
+    let s = State {}
+    install_receiver(mut s,[],123)
+    on(mut s,.TV("tune",0))
+    assert s.tv.prompt is .Some(_) && s.tv.state.active && s.tv.pending is .Some(_)
+    let scene = ui.Scene.open<Msg>(1024,960.0,680.0)
+    let shell = ui.FakeShell {}
+    let _ = scene.step_with(s,mut shell,ui.OutlineText {},draw)
+    let original = s.tv.request
+    on(mut s,.TV("feeds",0))
+    assert s.tv.configured && s.tv.dirty && s.tv.request == original
+    on(mut s,.TV("addFeed",0))
+    on(mut s,.FeedText("Ceramics"))
+    on(mut s,.TV("feeds",1))
+    assert s.tv.state.channels[s.tv.state.topic] == "Ceramics"
+    assert s.tv.state.pendingRequest > original
+    receive_station(mut s,station_fixture(s.tv.request))
+    assert s.station.active
+    on(mut s,.TV("menu",0))
+    let size = s.tv.state.channels.len()
+    assert s.tv.choices.len() == size+2
+    assert s.tv.choices[size].action == "separator" && s.tv.choices[size+1].action == "add"
+    assert s.tv.choices[s.tv.state.topic].selected
+    let _ = scene.step_with(s,mut shell,ui.OutlineText {},draw)
+    advance_station(mut s,true)
+    advance_station(mut s,true)
+    assert !s.station.active && s.tv.cache.len() == 0
+}
+
+priv fn details_fixture(mut s: State) {
+    on(mut s,.Info("open"))
+    let job = s.details.job.take() ?? return
+    assert job.token == 0 && job.request.expected == s.playing
+    receive_details(mut s,InfoReply {
+        id: job.id, epoch: job.epoch, token: 0,
+        metadata: tubecore.inspect_watch(s.playing,r#"{"id":"abcdefghijk","channel_id":"UCSMOQeBJ2RAnuFungnQOxLg","channel":"Orbit","title":"Explorer","view_count":2,"description":"About space."}"#)
+    })
+}
+
+test "About and Comments share one session, including when the channel opens" {
+    let s = State { playing: "abcdefghijk" }
+    details_fixture(mut s)
+    assert s.details.session.data.counts[0] == "2 views"
+    let scene = ui.Scene.open<Msg>(1024,960.0,680.0)
+    let shell = ui.FakeShell {}
+    let _ = scene.step_with(s,mut shell,ui.OutlineText {},draw)
+    on(mut s,.Info("comments"))
+    let work = s.details.job.take() ?? InfoJob { id: "", epoch: 0, token: 0, request: tubecore.ExtractRequest {} }
+    assert work.request.args.contains("--write-comments")
+    on(mut s,.Info("about"))
+    receive_details(mut s,InfoReply {
+        id: work.id, epoch: work.epoch, token: work.token,
+        comments: tubecore.comments(std.bytes.of_str(r#"{"id":"abcdefghijk","comments":[{"text":"Hello","like_count":1},{"parent":"reply","text":"Nested"}]}"#),s.playing)
+    })
+    assert !s.details.session.discussion.visible && s.details.session.discussion.loaded
+    assert s.details.session.data.comments.len() == 1
+    assert s.details.session.data.comments[0].likes == "1 like"
+    on(mut s,.Info("comments"))
+    assert s.details.job is .None
+    let _ = scene.step_with(s,mut shell,ui.OutlineText {},draw)
+    on(mut s,.Info("visit"))
+    assert !details_open(s.details) && s.busy && s.progress.tab == 4
+    assert s.progress.creator == "Orbit" && s.playing == "abcdefghijk"
+}
+
+test "a closed panel cannot publish into a new discussion with the same token" {
+    let s = State { playing: "abcdefghijk" }
+    details_fixture(mut s)
+    on(mut s,.Info("comments"))
+    let first = s.details.epoch
+    on(mut s,.Info("close"))
+    assert !details_open(s.details)
+    details_fixture(mut s)
+    on(mut s,.Info("comments"))
+    receive_details(mut s,InfoReply { id: s.playing.clone(), epoch: first, token: 1, comments: "" })
+    assert s.details.session.discussion.loading
+    receive_details(mut s,InfoReply {
+        id: s.playing.clone(), epoch: s.details.epoch, token: 1, comments: tubecore.comments(std.bytes.of_str(r#"{"id":"wrongvideo1","comments":[]}"#),s.playing)
+    })
+    assert !s.details.session.discussion.loaded && !s.details.session.discussion.error.is_empty()
+    on(mut s,.Info("retry"))
+    assert s.details.session.discussion.generation == 2
+}

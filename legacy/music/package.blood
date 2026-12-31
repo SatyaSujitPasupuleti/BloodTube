@@ -1,0 +1,13 @@
+Package {
+    name: "music"
+    version: "0.1.0"
+    entry: "music.main"
+    ffi: Ffi {
+        symbols: ["route", "launch", "step_index"]
+        macos: Link {
+            c_sources: ["Mac.m"]
+            c_flags: ["-fobjc-arc"]
+            frameworks: ["Cocoa", "WebKit"]
+        }
+    }
+}

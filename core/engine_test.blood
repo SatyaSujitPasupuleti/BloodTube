@@ -1,0 +1,181 @@
+namespace tubecore
+
+test "a new video resets a stale candidate and recording waits for the first frame" {
+    let input = EngineInput { sample: PlaybackSample {}, now: 3.0, count: 2 }
+    let start = engine_transition(EngineState { source: 6, started: true },.Begin,input)
+    assert start.state.source == 0 && !start.state.started && start.commands[0] is .Load
+    input.sample.failed = true
+    let retry = engine_transition(start.state,.Pulse,input)
+    assert retry.state.source == 1 && retry.commands[0] is .Load
+    let exhausted = engine_transition(retry.state,.Pulse,input)
+    assert exhausted.commands[0] is .Detach && exhausted.commands[1] is .Exhausted && exhausted.commands[2] is .ShowExhausted
+    input.sample.live = true
+    assert engine_transition(retry.state,.Pulse,input).commands[0] is .Skip
+    input.sample.failed = false
+    input.sample.height = 1080
+    input.sample.position = 3.0
+    let playing = engine_transition(retry.state,.Pulse,input)
+    assert playing.state.started && playing.commands[0] is .Tuned && playing.commands[1] is .FitInline
+    assert playing.commands[2] is .Record && playing.commands[3] is .ShowResolution
+    let tick = engine_transition(playing.state,.Pulse,input)
+    assert tick.commands.len() == 1 && tick.commands[0] is .ShowResolution
+}
+
+test "direct startup timeout restores the original offset without unpausing" {
+    let input = EngineInput { sample: PlaybackSample { position: 42.0, paused: true }, now: 5.0, count: 1, quality: 2160 }
+    let state = EngineState { source: 0 }
+    assert engine_transition(state,.InitialQuality,input).commands[0] is .OpenDirect
+    let opened = engine_transition(state,.DirectOpened,input)
+    input.sample.direct = true
+    input.sample.position = 0.0
+    input.now = 22.0
+    let restore = engine_transition(opened.state,.Pulse,input)
+    assert restore.commands.len() == 5 && restore.commands[0] is .Sync
+    assert restore.commands[1] is .SelectAuto && restore.commands[2] is .CloseDirect
+    assert restore.commands[3] is .Attach && restore.commands[4] is .Seek
+    assert restore.state.offset == 42.0 && restore.state.since == 22.0
+}
+
+test "failed opens never retry direct recursively or resume without authorization" {
+    let state = EngineState { source: 0 }
+    let input = EngineInput { sample: PlaybackSample { allowed: false }, now: 5.0, count: 1, quality: 2160 }
+    let initial = engine_transition(state,.InitialFailed,input)
+    assert initial.commands[0] is .Attach && initial.commands[1] is .ShowPaused
+    input.seekable = true
+    assert engine_transition(state,.DirectFailed,input).commands[0] is .Replace
+    input.picture = true
+    assert engine_transition(state,.ChangeQuality,input).commands[0] is .Replace
+    input.sample.direct = true
+    input.sample.position = 4.2
+    let change = engine_transition(state,.ChangeQuality,input)
+    assert change.commands.len() == 3 && change.commands[2] is .Seek
+    input.sample.allowed = true
+    assert engine_transition(state,.ChangeQuality,input).commands[3] is .Play
+}
+
+test "background hold restarts the source deadline and direct playback still syncs" {
+    let input = EngineInput { sample: PlaybackSample { allowed: false }, now: 200.0, count: 2 }
+    let held = engine_transition(EngineState { source: 0 },.Pulse,input)
+    assert held.state.since == 200.0 && held.commands[0] is .Pause
+    input.sample.allowed = true
+    input.now = 202.0
+    assert engine_transition(held.state,.Pulse,input).commands.is_empty()
+    input.sample.direct = true
+    input.sample.allowed = false
+    let direct = engine_transition(held.state,.Pulse,input)
+    assert direct.commands[0] is .Pause && direct.commands[1] is .Sync
+}
+
+test "audio replacement commits only after a successful open and preserves the previous decoder on failure" {
+    let input = EngineInput { sample: PlaybackSample { direct: true, position: 62.0, allowed: true }, now: 18.0, count: 1 }
+    let state = EngineState { source: 0, started: true, offset: 20.0, since: 4.0 }
+    let change = engine_transition(state,.ChangeAudio,input)
+    assert change.state.opening is .Audio
+    assert change.commands.len() == 2 && change.commands[0] is .StageAudio && change.commands[1] is .OpenDirect
+    let failed = engine_transition(change.state,.DirectFailed,input)
+    assert failed.commands.len() == 2 && failed.commands[0] is .RejectAudio && failed.commands[1] is .Beep
+    assert failed.state.started && failed.state.offset == 20.0 && failed.state.since == 4.0
+    assert failed.state.opening is .None
+    let opened = engine_transition(change.state,.DirectOpened,input)
+    assert opened.commands.len() == 2 && opened.commands[0] is .CommitAudio && opened.commands[1] is .ResumeDirect
+    assert opened.state.offset == 62.0 && opened.state.opening is .None
+    input.sample.allowed = false
+    assert engine_transition(change.state,.DirectOpened,input).commands.len() == 1
+    input.sample.paused = true
+    assert engine_transition(state,.ChangeAudio,input).commands[1] is .OpenPaused
+    input.picture = true
+    assert engine_transition(state,.ChangeAudio,input).commands[0] is .RejectAudio
+    input.sample.direct = false
+    assert engine_transition(state,.ChangeAudio,input).commands[0] is .ChooseAdaptiveAudio
+}
+
+test "direct source failure falls back according to the recorded open intent" {
+    let input = EngineInput { sample: PlaybackSample { allowed: true, paused: true }, now: 8.0, count: 1, quality: 2160, seekable: true }
+    let first = engine_transition(EngineState { source: 0 },.InitialQuality,input)
+    assert first.commands[0] is .OpenDirect && first.state.opening is .Initial
+    assert engine_transition(first.state,.DirectFailed,input).commands[0] is .Attach
+    let manual = engine_transition(EngineState { source: 0, started: true },.ChangeQuality,input)
+    assert manual.commands[0] is .OpenPaused && manual.state.opening is .Quality
+    assert engine_transition(manual.state,.DirectFailed,input).commands[0] is .Replace
+}
+
+test "decoder clock holds during stalls and aligns only outside the drift tolerance" {
+    let playing = decoder_clock(false,false,false,0.15)
+    assert playing.running && !playing.align
+    let buffering = decoder_clock(false,true,false,-0.16)
+    assert !buffering.running && buffering.align
+    assert !decoder_clock(false,false,true,0.0).running
+    assert !decoder_clock(true,false,false,0.0).running
+    assert decoder_clock(false,false,false,0.16).align
+}
+
+test "only manual quality changes persist and a replacement obeys pause and visibility" {
+    let state = EngineState { source: 0, started: true }
+    let input = EngineInput { sample: PlaybackSample {}, now: 1.0, count: 1, quality: 1080, seekable: true }
+    assert !engine_transition(state,.InitialQuality,input).saveQuality
+    let manual = engine_transition(state,.ChangeQuality,input)
+    assert manual.saveQuality && manual.restoreRate && manual.commands[0] is .Replace
+    assert manual.commands[1] is .RestorePosition && manual.commands[2] is .ApplyRate && manual.commands[3] is .DiscoverAudio
+    input.seekable = false
+    let configured = engine_transition(state,.ChangeQuality,input)
+    assert configured.commands[0] is .Configure && configured.commands[1] is .DiscoverAudio
+    input.seekable = true
+    input.sample.paused = true
+    assert !engine_transition(state,.ChangeQuality,input).restoreRate
+    input.sample.paused = false
+    input.sample.allowed = false
+    assert !engine_transition(state,.ChangeQuality,input).restoreRate
+    input.quality = 2160
+    let direct = engine_transition(state,.ChangeQuality,input)
+    assert direct.saveQuality && !direct.restoreRate
+    assert !engine_transition(direct.state,.DirectFailed,input).saveQuality
+}
+
+test "decoder handoff binds floating video only for the mini window" {
+    let ui = player_presentation()
+    assert command_order(ui.adaptiveBinding[0]) == "attach,tracks"
+    assert command_order(ui.adaptiveBinding[1]) == "attach,miniLayer,tracks"
+    assert command_order(ui.directBinding[0]) == "closeDirect,detach,install,direct,surface,layout,transport,commit,audio,status"
+    assert command_order(ui.directBinding[1]) == "closeDirect,detach,install,direct,surface,miniSurface,layout,transport,commit,audio,status"
+}
+
+test "releasing the decoder restores only detached surfaces and never disturbs an adaptive player" {
+    let ui = player_presentation()
+    assert ui.releaseBinding[0].is_empty() && ui.releaseBinding[2].is_empty()
+    assert command_order(ui.releaseBinding[1]) == "shutdown,inlineSurface,adaptive"
+    assert command_order(ui.releaseBinding[3]) == "shutdown,adaptive"
+    assert command_order(ui.sourceBinding) == "detach,qualityMenu,initialQuality"
+    assert command_order(ui.stopBinding) == "closeDirect,clearSource,detach"
+}
+
+test "decoder slot selection agrees with every release and attachment plan" {
+    let ui = player_presentation()
+    for active in [false,true] {
+        for inline in [false,true] {
+            for mini in [false,true] {
+                let drop = decoder_slot(true,active,inline,mini)
+                assert command_order(ui.releaseBinding[drop]) == command_order(decoder_release(active,inline))
+                let attach = decoder_slot(false,active,inline,mini)
+                assert command_order(ui.adaptiveBinding[attach]) == command_order(decoder_binding(false,mini))
+                assert command_order(ui.directBinding[attach]) == command_order(decoder_binding(true,mini))
+            }
+        }
+    }
+}
+
+test "reset retires a pending audio handoff and ignores late player events until the next source" {
+    let input = EngineInput { sample: PlaybackSample { direct: true, allowed: true, position: 24.5 },
+                              now: 60.0, count: 2 }
+    let previous = EngineState { source: 1, started: true, opening: .Audio, since: 5.0, offset: 23.0, paused: true }
+    let reset = engine_transition(previous,.Reset,input)
+    assert reset.commands.len() == 1 && reset.commands[0] is .ReleaseSources
+    assert reset.state.source == -1 && !reset.state.started && reset.state.opening is .None
+    assert reset.state.since == 0.0 && reset.state.offset == 0.0 && !reset.state.paused
+    for event in [EngineEvent.Pulse,EngineEvent.DirectOpened,EngineEvent.DirectFailed,EngineEvent.ChangeQuality,EngineEvent.ChangeAudio] {
+        let stale = engine_transition(reset.state,event,input)
+        assert stale.commands.is_empty() && !stale.saveQuality && !stale.restoreRate
+        assert stale.state.source == -1 && !stale.state.started
+    }
+    let next = engine_transition(reset.state,.Begin,input)
+    assert next.commands[0] is .Load && next.state.source == 0 && next.state.since == 60.0
+}

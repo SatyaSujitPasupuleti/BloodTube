@@ -1,0 +1,78 @@
+namespace videos
+
+pub extern service Desktop {
+    fn enabled(key: [u8]) -> bool = "bt_feature_enabled"
+    fn update(controls: bool) = "bt_update"
+    fn unmount() = "bt_unmount"
+    fn mount(configuration: [u8]) -> bool = "bt_mount"
+    fn run(title: std.ffi.CStr, configuration: [u8], limit: i64) = "launch"
+}
+
+pub fn main() {
+    provide { Desktop } { present(tubecore.browser(false)) }
+}
+
+pub fn present(model: tubecore.Browser) needs { Desktop } {
+    let config = host_configuration(model,false)
+    Desktop.run(c"BloodTube", std.json.encode(config), config.window.resultLimit)
+}
+
+@export("bt_can_play")
+priv fn can_play(mask: i64, active: bool, visible: bool, minimized: bool, pip: bool, background: bool) -> bool {
+    tubecore.playback_allowed(mask,active,visible,minimized,pip,background)
+}
+
+@export("bt_transport")
+priv fn transport(input: [u8], unused: bool, mut output: [u8]) -> u64 {
+    let text = std.text.from_utf8_slice(input) ?? return 0
+    let event = std.json.decode<tubecore.TransportInput>(text) ?? return 0
+    write_result(std.json.encode(tubecore.transport_input(event)),mut output)
+}
+
+@export("bt_display")
+priv fn display(code: i64, cinema: bool, faded: bool, last: f64, now: f64, fullscreen: bool,
+                live: bool, playing: bool, pinned: bool, hidden: bool, started: bool,
+                browsing: bool, ended: bool, inspecting: bool, mut out: [f64]) {
+    if out.len() < 13 { return }
+    let event: tubecore.DisplayEvent = match code {
+        1 => .Activity
+        2 => .Layout(.Dismiss)
+        3 => .Layout(.Present)
+        4 => .Layout(.WindowEntered)
+        _ => .Tick
+    }
+    let previous = tubecore.DisplayState { cinema, faded, last }
+    let update = tubecore.display_update(event,previous,now,fullscreen,tubecore.OverlayInput {
+        cinema, live, playing, pinned, idle: 0.0, hidden, faded, started, browsing, ended, inspecting
+    })
+    out[0] = if update.state.cinema { 1.0 } else { 0.0 }
+    out[1] = if update.state.faded { 1.0 } else { 0.0 }
+    out[2] = update.state.last
+    out[3] = if update.closeDetails { 1.0 } else { 0.0 }
+    out[4] = if update.clearFocus { 1.0 } else { 0.0 }
+    out[5] = if update.layout { 1.0 } else { 0.0 }
+    out[6] = if update.bare { 1.0 } else { 0.0 }
+    out[7] = if update.overlay.changeChrome { 1.0 } else { 0.0 }
+    out[8] = if update.overlay.hideChrome { 1.0 } else { 0.0 }
+    out[9] = if update.overlay.hideShades { 1.0 } else { 0.0 }
+    out[10] = update.overlay.fade
+    out[11] = update.overlay.alpha
+    out[12] = if update.trackMouse { 1.0 } else { 0.0 }
+}
+
+@export("bt_pointer")
+priv fn pointer(cinema: bool, live: bool, hidden: bool, faded: bool, video: bool, bar: bool,
+                bar_visible: bool, pressed: bool, clicks: i64, browsing: bool, sheet: bool, mut result: [u8]) {
+    if result.len() < 3 { return }
+    let plan = tubecore.player_pointer(tubecore.PointerInput {
+        cinema, live, video, bar, bar_visible, pressed, clicks, browsing, sheet
+    },hidden,faded)
+    result[0] = if plan.reveal { 1 } else { 0 }
+    result[1] = if plan.expand { 1 } else { 0 }
+    result[2] = if plan.consume { 1 } else { 0 }
+}
+
+pub fn mount(model: tubecore.Browser) -> bool needs { Desktop } {
+    let configuration = host_configuration(model,true)
+    Desktop.mount(std.json.encode(configuration))
+}

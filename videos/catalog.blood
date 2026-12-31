@@ -1,0 +1,112 @@
+namespace videos
+
+@export("bt_channel_id")
+priv fn channel_id(id: [u8]) -> bool { tubecore.channel_id(id) }
+
+@export("bt_duration")
+priv fn duration(seconds: i64, status: [u8], mut output: [u8]) -> u64 {
+    write_result(tubecore.video_duration(seconds,std.text.from_utf8_slice(status) ?? ""),mut output)
+}
+
+@export("bt_comments")
+priv fn comments(input: [u8], id: [u8], mut output: [u8]) -> u64 {
+    let key = std.text.from_utf8_slice(id) ?? return 0
+    write_result(tubecore.comments(input,key),mut output)
+}
+
+@export("bt_programs")
+priv fn programs(input: [u8], flag: bool, mut output: [u8]) -> u64 {
+    write_result(tubecore.upload_results(input,flag),mut output)
+}
+
+@export("bt_results")
+priv fn results(input: [u8], expected: [u8], collect: bool, launched: bool, mut output: [u8]) -> u64 {
+    let id = std.text.from_utf8_slice(expected) ?? return 0
+    write_result(tubecore.extractor_reply(input,id,collect,launched),mut output)
+}
+
+@export("bt_rotation")
+priv fn rotation(input: [u8], flag: bool, mut output: [u8]) -> u64 {
+    let text = std.text.from_utf8_slice(input) ?? return 0
+    let deck = std.json.decode<tubecore.CachedDeck>(text) ?? return 0
+    let plan = tubecore.cached_rotation(deck)
+    let seed = deck.seed
+    write_result(std.json.encode(tubecore.shuffle_rotation(mut seed,move plan)),mut output)
+}
+
+@export("bt_tuner")
+priv fn tuner(input: [u8], flag: bool, mut output: [u8]) -> u64 {
+    let text = std.text.from_utf8_slice(input) ?? return 0
+    let event = std.json.decode<tubecore.StationEvent>(text) ?? return 0
+    let seed = event.seed
+    let update = tubecore.station_session(move event)
+    if flag && update.commands.contains("rotate") {
+        let order = tubecore.shuffle_rotation(mut seed,tubecore.prepare_rotation(input))
+        let resolved = tubecore.resolve_rotation(move update,move order)
+        return write_result(std.json.encode(resolved),mut output)
+    }
+    write_result(std.json.encode(update),mut output)
+}
+
+@export("bt_caption_tracks")
+priv fn caption_tracks(input: [u8], flag: bool, mut output: [u8]) -> u64 {
+    if !flag { return write_result(std.json.encode(tubecore.caption_candidates(input)),mut output) }
+    let text = std.text.from_utf8_slice(input) ?? return 0
+    let selection = std.json.decode<tubecore.SubtitleSelection>(text) ?? return 0
+    write_result(std.json.encode(tubecore.subtitle_menu(selection)),mut output)
+}
+
+@export("bt_resource")
+priv fn resource(input: [u8], kind: i64, mut out: [u8]) -> u64 {
+    let id = std.text.from_utf8_slice(input) ?? return 0
+    let url = match kind {
+        0 => tubecore.resource_url(id,.Watch)
+        1 => tubecore.resource_url(id,.Uploads)
+        2 | 3 => tubecore.artwork_url(id,kind == 3)
+        _ => { return 0 }
+    }
+    write_result(url,mut out)
+}
+
+@export("bt_subscriptions")
+priv fn subscriptions(input: [u8], unused: bool, mut output: [u8]) -> u64 {
+    write_result(std.json.encode(tubecore.subscriptions(input)),mut output)
+}
+
+@export("bt_account_step")
+priv fn account_step(input: [u8], unused: bool, mut output: [u8]) -> u64 {
+    let text = std.text.from_utf8_slice(input) ?? return 0
+    let event = std.json.decode<tubecore.AccountEvent>(text) ?? return 0
+    write_result(std.json.encode(tubecore.account_step(event)),mut output)
+}
+
+@export("bt_account_policy")
+priv fn account_policy(input: [u8], unused: bool, mut output: [u8]) -> u64 {
+    write_result(std.json.encode(tubecore.account_policy()),mut output)
+}
+
+@export("bt_account_flow")
+priv fn account_flow(input: [u8], unused: bool, mut output: [u8]) -> u64 {
+    let text = std.text.from_utf8_slice(input) ?? return 0
+    let event = std.json.decode<tubecore.AccountInput>(text) ?? return 0
+    write_result(std.json.encode(tubecore.account_flow(event)),mut output)
+}
+
+@export("bt_artwork_request")
+priv fn artwork_request(valid: bool, cached: bool, pending: bool, closed: bool) -> i64 {
+    match tubecore.artwork_request(valid,cached,pending,closed) {
+        .Clear => 0
+        .Display => 1
+        .Join => 2
+        .Fetch => 3
+    }
+}
+
+@export("bt_artwork_delivery")
+priv fn artwork_delivery(current: bool, decoded: bool) -> i64 {
+    match tubecore.artwork_delivery(current,decoded) {
+        .Ignore => 0
+        .Release => 1
+        .Publish => 2
+    }
+}

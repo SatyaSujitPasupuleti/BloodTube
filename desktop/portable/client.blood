@@ -1,0 +1,385 @@
+namespace tubedesktop
+
+@derive(std.Json)
+struct Video { id: str, title: str, author: str, creator: str = "", runtime: str = "", stats: str = "" }
+struct State {
+    details: Details = Details {}
+    tv: Receiver = Receiver {}
+    home: Home = Home {}
+    guide: Guide = Guide {}
+    station: Station = Station {}
+    tune_requested: bool = false
+    query: str = ""
+    results: Vec<Video> = []
+    dirty: bool = false
+    saved: Vec<Video> = []
+    collection: Collection = .Results
+    history: Vec<Video> = []
+    subscriptions: Vec<Video> = []
+    history_dirty: bool = false
+    subscriptions_dirty: bool = false
+    queue: Vec<Video> = []
+    navigation: tubecore.QueueNavigation = tubecore.QueueNavigation {}
+    watching: Option<Video> = .None
+    height: u64 = 1080
+    status: str = "Search YouTube or pick a topic"
+    progress: tubecore.BrowseProgress = tubecore.BrowseProgress {}
+    pending: Option<tubecore.ShelfFetch> = .None
+    command: Option<Control> = .None
+    playing: str = ""
+    paused: bool = false
+    muted: bool = false
+    floating: bool = false
+    inline_scale: f64 = 1.0
+    inline_border: bool = true
+    inline_fullscreen: bool = false
+    background: bool = false
+    lost_focus_at: u64 = 0
+    position: u64 = 0
+    resume: u64 = 0
+    opening: u64 = 0
+    busy: bool = false
+}
+enum Control { Retune, Load(str), Pause, Mute, Back, Forward, Fullscreen, Float, Audio, Captions, Stop }
+struct ShelfReply { station: bool = false, uploads: str = "", token: i64, index: u64, rows: Vec<Video> = [], error: str = "" }
+enum Msg { Info(str), TV(str,i64), Feed(str), FeedText(str), Step(i64), History, Subscriptions, Author(u64), Follow(u64), Home(str), Preset(str), Custom(str), Guide, Select(u64), GuidePlay, GuideSave, GuidePage(i64), Channel(u64), Background, Tune, Next, Edit(str), Topic(str), Search, Play(u64), Save(u64), Control(Control), Favorites, Quality(u64), Poll }
+
+priv fn parse_row(line: str) -> Option<Video> {
+    let row = tubecore.search_video(line) ?? return .None
+    .Some(video_from_row(move row))
+}
+
+fn video_from_row(move row: tubecore.RowSource) -> Video {
+    Video { id: row.id, title: row.title, author: row.channel, creator: row.channelID, runtime: row.runtime, stats: row.stats }
+}
+
+fn extract_text(request: tubecore.ExtractRequest) -> Option<str> needs { std.sys.Process } {
+    if request.args.is_empty() { return .None }
+    let cmd = std.sys.command("bdlp")
+    for arg in request.args { std.sys.arg(mut cmd,arg.clone()) }
+    std.sys.timeout(mut cmd,request.seconds * 1_000_000_000)
+    let out = (try std.sys.Process.run(cmd)).ok() ?? return .None
+    .Some(out.stdout)
+}
+
+fn run_search(move job: tubecore.ShelfFetch) -> ShelfReply needs { std.sys.Process } {
+    let reply = ShelfReply { station: job.station, token: job.token, index: job.index, error: job.extract.failure.clone() }
+    if job.extract.args.is_empty() { return reply }
+    if extract_text(job.extract) is .Some(output) {
+        if job.station {
+            reply.uploads = tubecore.extractor_results(std.bytes.of_str(output))
+            return reply
+        }
+        for line in output.lines() {
+            if parse_row(line) is .Some(v) { reply.rows.push(move v) }
+        }
+    } else { reply.error = job.extract.unavailable.clone() }
+    reply
+}
+
+priv fn shelf_worker(jobs: std.sync.Channel<tubecore.ShelfFetch>, replies: std.sync.Channel<ShelfReply>) needs { std.sys.Process } {
+    loop {
+        let job = (try jobs.recv()).ok() ?? return
+        loop {
+            let newer = std.Result.ok(jobs.try_recv()) ?? break
+            job = move newer
+        }
+        let _ = replies.try_send(run_search(move job))
+    }
+}
+
+priv fn receive_search(mut s: State, move reply: ShelfReply) {
+    let count = reply.rows.len()
+    let creators: Vec<Vec<str>> = []
+    if s.progress.tab == 5 {
+        for row in reply.rows { creators.push([row.author.clone(),row.creator.clone()]) }
+    }
+    let update = tubecore.browse_reply(tubecore.BrowseReply {
+        progress: s.progress.clone(), current: s.progress.token, token: reply.token,
+        index: reply.index, count, error: reply.error.clone(), creators, shelves: [s.progress.terms.clone()]
+    },reply.station)
+    if !update.accepted { return }
+    if s.progress.tab == 5 {
+        update_guide(mut s,move update,move reply)
+        return
+    }
+    if s.progress.tab == 0 {
+        receive_featured(mut s,move update,move reply)
+        return
+    }
+    s.progress = update.progress
+    s.busy = false
+    if s.progress.tab == 4 {
+        let i: u64 = 0
+        while i < reply.rows.len() {
+            reply.rows[i].creator = s.progress.channelID.clone()
+            reply.rows[i].author = s.progress.creator.clone()
+            i += 1
+        }
+    }
+    s.results = reply.rows
+    s.status = if update.showError { s.progress.message.clone() } else if count == 1 { "1 video" } else { "$count videos" }
+}
+
+priv fn draw(s: State, mut v: ui.View<Msg>) {
+    let none = ui.Mods {}
+    if s.tv.prompt is .Some(dialog) {
+        draw_feed(s.tv,dialog,mut v)
+        return
+    }
+    if s.home.editor is .Some(panel) {
+        draw_topics(s.home,panel,mut v)
+        return
+    }
+    v.key(.Enter, none, .Search)
+    if !s.playing.is_empty() {
+        v.key(.Space, none, .Control(.Pause))
+        v.key(.Left, none, .Control(.Back))
+        v.key(.Right, none, .Control(.Forward))
+    }
+    let standard = v.style(key_material(false,false))
+    let active = v.style(key_material(true,true))
+    let idle = v.style(key_material(true,false))
+    let theme = ui.Theme.dark()
+    let base = v.style(ui.Style { bg: .Some(theme.bg), pad: ui.Insets.all(20.0) })
+    v.col("main", ui.Box { h: .Fill, gap: 12.0, style: base }) { mut v =>
+        v.row("nav", ui.Box { gap: 8.0 }) { mut v =>
+            v.text("logo", "BloodTube", ui.StyleId.none())
+            v.field("query", "Search YouTube", s.query, ui.FieldSpec {}) { move text => .Edit(text) }
+            v.button_styled("search", "Search",standard,.Search)
+            v.button_styled("favorites", if s.collection is .Favorites { "Results" } else { "Favorites" },standard,.Favorites)
+        }
+        v.row("topics", ui.Box { gap: 8.0 }) { mut v =>
+            v.button_styled("guide", "Channel Guide",standard,.Guide)
+            v.button_styled("live", "Live TV",standard,.TV("tune",s.tv.state.topic.to_i64()))
+            if s.station.active { v.button_styled("next", "Next",standard,.Next) }
+            v.button_styled("featured","Featured",standard,.Home("launch"))
+            v.button_styled("history",if s.collection is .History { "Results" } else { "History" },standard,.History)
+            v.button_styled("subs",if s.collection is .Channels { "Results" } else { "Subscriptions" },standard,.Subscriptions)
+            v.button_styled("topics-edit","Edit Topics",standard,.Home("edit"))
+        }
+        if s.tv.state.active { draw_receiver(s,mut v) }
+        v.row("quality", ui.Box { gap: 8.0 }) { mut v =>
+            if !(s.collection is .Channels) && !visible_rows(s).is_empty() { v.button_styled("shuffle","Shuffle",standard,.Tune) }
+            if !s.playing.is_empty() && !details_open(s.details) {
+                v.button_styled("info","Channel & Comments",standard,.Info("open"))
+            }
+            v.text("limit", "Quality", ui.StyleId.none())
+            let options: [u64; 5] = [360,720,1080,1440,2160]
+            for h in options { v.button_styled("$h", if s.height == h { "✓ ${h}p" } else { "${h}p" },if s.height == h { active } else { idle },.Quality(h)) }
+        }
+        if !s.playing.is_empty() {
+            v.row("tracks", ui.Box { gap: 8.0 }) { mut v =>
+                if !s.station.active {
+                    if s.navigation.previous { v.button_styled("previous","Previous",standard,.Step(-1)) }
+                    if s.navigation.next { v.button_styled("following","Next",standard,.Step(1)) }
+                }
+                v.button_styled("audio", "Cycle audio",standard,.Control(.Audio))
+                v.button_styled("cc", "Cycle subtitles",standard,.Control(.Captions))
+                v.button_styled("float", if s.floating { "Restore window" } else { "Float video" },standard,.Control(.Float))
+                v.button_styled("background", if s.background { "Background: on" } else { "Background: off" },standard,.Background)
+            }
+            v.row("deck", ui.Box { gap: 8.0 }) { mut v =>
+                v.button_styled("pause", if s.paused { "Play" } else { "Pause" },standard,.Control(.Pause))
+                v.button_styled("back", "−10 s",standard,.Control(.Back))
+                v.button_styled("forward", "+10 s",standard,.Control(.Forward))
+                v.button_styled("mute", if s.muted { "Unmute" } else { "Mute" },standard,.Control(.Mute))
+                v.button_styled("full", "Full screen",standard,.Control(.Fullscreen))
+                v.button_styled("stop", "Stop",standard,.Control(.Stop))
+                v.text("seconds", "${s.position} s", ui.StyleId.none())
+            }
+        }
+        if !s.home.warning.is_empty() { v.text("warning",s.home.warning,ui.StyleId.none()) }
+        v.text("status", s.status, ui.StyleId.none())
+        if details_open(s.details) {
+            draw_details(s.details,mut v)
+        } else if s.progress.tab == 5 && s.collection is .Results {
+            draw_guide(s,mut v)
+        } else if s.progress.tab == 0 && s.collection is .Results && !s.home.groups.is_empty() {
+            draw_featured(s,mut v)
+        } else {
+            v.scroll("results", ui.Box { h: .Fill, gap: 8.0 }) { mut v =>
+                let rows = visible_rows(s)
+                let i: u64 = 0
+                if rows.is_empty() && !(s.collection is .Results) {
+                    v.text("empty",collection_help(s.collection),ui.StyleId.none())
+                }
+                for video in rows {
+                    draw_video(s,video,i,mut v)
+                    i += 1
+                }
+            }
+        }
+    }
+}
+
+priv fn search(mut s: State) {
+    let action = tubecore.browser_action(tubecore.BrowserIntent {
+        event: "search", section: s.progress.tab, text: s.query.clone()
+    },true)
+    if action.commands.contains("play") {
+        let canonical = tubecore.resource_url(action.id,.Watch)
+        play_video(mut s,Video { id: action.id, title: canonical, author: "" },[])
+        return
+    }
+    let text = action.text
+    if text.is_empty() || (s.busy && s.progress.tab == 3 && text == s.progress.terms) { return }
+    let plan = keyword_plan(text,s.progress.token)
+    let job = plan.inputs.pop() ?? return
+    s.guide = Guide {}
+    s.pending = .Some(move job)
+    s.progress = plan.progress
+    s.status = plan.message
+    s.busy = true
+    s.collection = .Results
+}
+
+priv fn on(mut s: State, move msg: Msg) {
+    if details_open(s.details) {
+        match msg {
+            .Search | .Favorites | .History | .Subscriptions | .Guide | .Home(_) | .Topic(_) => close_details(mut s)
+            _ => {}
+        }
+    }
+    match msg {
+        .Info(event) => details_event(mut s,event)
+        .TV(event,value) => receiver_event(mut s,event,value)
+        .Feed(name) => toggle_feed(mut s.tv,name)
+        .FeedText(text) => s.tv.custom = move text
+        .Home(event) => show_home(mut s,move event)
+        .Preset(name) => toggle_preset(mut s,move name)
+        .Custom(text) => { s.home.custom = move text; validate_topics(mut s.home) }
+        .Guide => open_guide(mut s)
+        .Select(tag) => select_guide(mut s,tag.to_i64(),0)
+        .GuidePage(delta) => select_guide(mut s,-1,delta * 3)
+        .GuidePlay => play_guide(mut s)
+        .GuideSave => save_guide(mut s)
+        .Channel(row) => open_channel(mut s,row)
+        .Background => s.background = !s.background
+        .Tune => {
+            if s.busy { return }
+            if s.collection is .Channels || visible_rows(s).is_empty() {
+                s.status = "Choose a topic or search to create a station"
+            } else { s.tune_requested = true }
+        }
+        .Step(delta) => step_queue(mut s,delta)
+        .Next => advance_station(mut s, false)
+        .Edit(text) => s.query = text
+        .Topic(topic) => { s.query = topic; search(mut s) }
+        .Search => search(mut s)
+        .Quality(h) => {
+            if h == s.height { return }
+            s.height = h
+            if !s.playing.is_empty() {
+                s.resume = s.position
+                s.command = .Some(.Load(s.playing.clone()))
+            }
+        }
+        .Favorites => s.collection = if s.collection is .Favorites { .Results } else { .Favorites }
+        .History => s.collection = if s.collection is .History { .Results } else { .History }
+        .Subscriptions => s.collection = if s.collection is .Channels { .Results } else { .Channels }
+        .Author(i) => {
+            let video = visible_rows(s).get(i) ?? return
+            visit_creator(mut s,move video)
+        }
+        .Follow(i) => {
+            let video = visible_rows(s).get(i) ?? return
+            edit_collection(mut s,"follow",move video)
+        }
+        .Poll => {}
+        .Control(action) => {
+            if action is .Stop && s.tv.state.active { receiver_event(mut s,"end",0) }
+            s.command = .Some(move action)
+        }
+        .Play(i) => {
+            if s.busy && s.progress.tab != 0 && s.collection is .Results { return }
+            let video = visible_rows(s).get(i) ?? return
+            if s.collection is .Channels { visit_creator(mut s,move video) }
+            else {
+                let rows = visible_rows(s).to_owned()
+                play_video(mut s,move video,move rows)
+            }
+        }
+        .Save(i) => {
+            let video = visible_rows(s).get(i) ?? return
+            if !(s.collection is .Favorites) && contains_video(s.saved,video.id) { return }
+            edit_collection(mut s,"star",move video)
+        }
+    }
+}
+
+priv fn window(queries: std.sync.Channel<str>, results: std.sync.Channel<Reply>, jobs: std.sync.Channel<tubecore.ShelfFetch>, replies: std.sync.Channel<ShelfReply>,
+               stations: std.sync.Channel<tubecore.ShelfFetch>, decks: std.sync.Channel<ShelfReply>,
+               info: std.sync.Channel<InfoJob>, documents: std.sync.Channel<InfoReply>) needs { ui.WindowHost, Player, std.sys.Fs, std.sys.Env, std.sys.Clock } {
+    let flight: Option<tubecore.ShelfFetch> = .None
+    let player = Player.create() ?? return
+    defer Player.destroy(player)
+    if !prepare(player, false) { return }
+    let s = State {}
+    let path = library_path("favorites")
+    let topics = library_path("topics")
+    let history = library_path("history")
+    let channels = library_path("subscriptions")
+    s.saved = restore_collection(path,false)
+    s.history = restore_collection(history,false)
+    s.subscriptions = restore_collection(channels,true)
+    s.home.names = restore_topics(topics)
+    let feeds = library_path("channels")
+    install_receiver(mut s,restore_channels(feeds),std.sys.Clock.now())
+    show_home(mut s,"launch")
+    let runner = ui.app.Runner.open<ui.app.Main, Msg>()
+    defer runner.close()
+    loop {
+        if !runner.next(mut s, { state, mut shell =>
+            shell.window(ui.app.MAIN, "BloodTube", 960.0, 680.0)
+            if state.details.opening || state.details.session.discussion.loading || state.busy || state.tv.state.pendingRequest >= 0 || !state.playing.is_empty() { shell.every("poll", std.time.millis(150), .Poll) }
+        }, { _, state, mut view => draw(state, mut view) },
+           { mut state, move msg, mut _cmds => on(mut state, move msg) }) { break }
+        if s.tune_requested {
+            s.tune_requested = false
+            tune(mut s, std.sys.Clock.now())
+        }
+        persist_collections(mut s,path,history,channels)
+        persist_topics(mut s,topics)
+        persist_channels(mut s,feeds)
+        if s.tv.pending.take() is .Some(job) { let _ = stations.try_send(move job) }
+        if std.Result.ok(decks.try_recv()) is .Some(reply) {
+            receive_station(mut s,move reply)
+            runner.invalidate(ui.app.MAIN)
+        }
+        if !s.playing.is_empty() && s.command is .None {
+            let old = (s.position, s.paused, s.muted, s.floating)
+            refresh(player, mut s)
+            let foreground = if runner.window(ui.app.MAIN) is .Some(info) { info.focused } else { false }
+            enforce(player, mut s, foreground, std.sys.Clock.now())
+            if s.playing.is_empty() || old != (s.position, s.paused, s.muted, s.floating) { runner.invalidate(ui.app.MAIN) }
+        }
+        if s.command.take() is .Some(action) {
+            apply(player, mut s, move action)
+            runner.invalidate(ui.app.MAIN)
+        }
+        if s.details.job.take() is .Some(job) { let _ = info.try_send(move job) }
+        if std.Result.ok(documents.try_recv()) is .Some(document) {
+            receive_details(mut s,move document)
+            runner.invalidate(ui.app.MAIN)
+        }
+        if std.Result.ok(results.try_recv()) is .Some(result) {
+            if flight.take() is .Some(job) {
+                receive_search(mut s,keyword_reply(job,move result))
+                runner.invalidate(ui.app.MAIN)
+            }
+        }
+        if s.progress.tab == 3 {
+            // One active keyword lookup. New keystrokes replace the pending
+            // request while its predecessor still owns the response token.
+            if flight is .None && s.pending.take() is .Some(job) {
+                flight = .Some(move job)
+                let _ = queries.try_send(s.progress.terms.clone())
+            }
+        } else if s.pending.take() is .Some(job) { let _ = jobs.try_send(move job) }
+        if std.Result.ok(replies.try_recv()) is .Some(reply) {
+            receive_search(mut s,move reply)
+            runner.invalidate(ui.app.MAIN)
+        }
+    }
+}

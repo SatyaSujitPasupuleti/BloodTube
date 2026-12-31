@@ -1,0 +1,32 @@
+Package {
+    name: "videos"
+    version: "0.1.0"
+    entry: "videos.main"
+    deps: [Dep { name: "tubecore" }]
+    ffi: Ffi {
+        symbols: [
+            "launch", "bt_caption_frame", "bt_caption_detach", "bt_caption_clock", "bt_caption_raster", "bt_caption_layout",
+            "bt_can_play", "bt_rotation", "bt_feature_enabled", "bt_selector", "bt_host_method", "bt_display",
+            "bt_pointer", "bt_transport", "bt_transport_index", "bt_quality", "bt_soundtrack", "bt_audio_checkmark",
+            "bt_window_input", "bt_engine", "bt_decoder_slot", "bt_decoder_clock", "bt_sample_play", "bt_sample_resize", "bt_sample_skip", "bt_frame_retry", "bt_frame_burst", "bt_frame_storage", "bt_player_chrome",
+            "bt_browser_view", "bt_window_layout", "bt_guide_reset",
+            "bt_media", "bt_source_fields", "bt_playback_address", "bt_direct", "bt_captions", "bt_track_step", "bt_feeds", "bt_finish_feeds",
+            "bt_listings", "bt_shelves", "bt_chrome", "bt_color", "bt_board_paint", "bt_guide_well", "bt_cell_paint", "bt_listing_bounds", "bt_texture_batch",
+            "bt_row_chrome", "bt_seek_chrome", "bt_button", "bt_page_event",
+            "bt_complete", "bt_channel_id", "bt_duration", "bt_resource",
+            "bt_artwork_request", "bt_artwork_delivery",
+            "bt_subscriptions", "bt_account_policy", "bt_account_flow", "bt_account_step", "bt_comments", "bt_programs", "bt_results", "bt_tuner",
+            "bt_window_event", "bt_expand_action",
+            "bt_open_video", "bt_player_status", "bt_bind_media", "bt_deck_view", "bt_refresh", "bt_caption_inset", "bt_dial", "bt_receiver",
+            "bt_motion", "bt_receiver_key", "bt_tile_frames", "bt_guide_surface", "bt_home",
+            "bt_library", "bt_browser_action", "bt_caption_tracks",
+            "bt_panel_fit", "bt_source_fit", "bt_inline_fit", "bt_panel_adjust", "bt_mini_size", "bt_mini_origin", "bt_inspector_frames",
+            "bt_creator", "bt_inspector", "bt_host_window", "bt_mount", "bt_update", "bt_unmount"
+        ]
+        macos: Link {
+            c_sources: ["Native.m"]
+            c_flags: ["-fobjc-arc"]
+            frameworks: ["Cocoa", "AVFoundation", "AVKit", "CoreMedia", "QuartzCore", "Security", "CoreVideo", "Accelerate"]
+        }
+    }
+}

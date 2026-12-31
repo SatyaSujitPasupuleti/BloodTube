@@ -1,0 +1,176 @@
+namespace tubecore
+
+// Each texture occupies one command. Stream its rectangles in bounded batches.
+priv fn scanlines(mut out: [f64], n: u64, x: f64, y: f64, width: f64, bottom: f64,
+                  thickness: f64, step: f64, color: f64, alpha: f64) {
+    paint(mut out,n,8.0,x,y,width,bottom,thickness,color,alpha,step,0.0)
+}
+
+priv fn gray(percent: f64) -> f64 { -100.0-percent }
+
+pub fn receiver(w: f64, h: f64, mut out: [f64]) -> u64 {
+    if out.len() < 210 { return 0 }
+    receiver_paint(w,h,false,0.0,mut out)
+}
+
+pub fn receiver_face(w: f64, h: f64, glow: f64, mut out: [f64]) -> u64 {
+    if out.len() < 230 { return 0 }
+    receiver_paint(w,h,true,glow,mut out)
+}
+
+priv fn receiver_paint(w: f64, h: f64, lcd: bool, glow: f64, mut out: [f64]) -> u64 {
+    let x = w-199.0
+    fill(mut out,0,0.0,0.0,w,h,0.0,rgb(0x101216),1.0)
+    gradient(mut out,1,4.0,4.0,w-8.0,h-8.0,20.0,rgb(0xf1f3f4),rgb(0x51585d))
+    gradient(mut out,2,7.0,7.0,w-14.0,h-14.0,17.0,rgb(0xcdd1d4),rgb(0x949ca3))
+    scanlines(mut out,3,9.0,20.0,w-18.0,h-20.0,1.0,2.0,-1.0,0.066)
+    gradient(mut out,4,15.0,15.0,x-15.0,h-32.0,16.0,rgb(0x515960),rgb(0xf3f5f6))
+    gradient(mut out,5,17.0,17.0,x-19.0,h-36.0,14.0,rgb(0x121519),rgb(0x40454a))
+    gradient(mut out,6,24.0,24.0,x-33.0,h-50.0,10.0,rgb(0x040506),rgb(0x1a1d20))
+    fill(mut out,7,28.0,28.0,x-41.0,h-58.0,7.0,-2.0,1.0)
+    gradient(mut out,8,x+15.0,19.0,158.0,85.0,10.0,gray(27.0),gray(98.0))
+    fill(mut out,9,x+17.0,21.0,154.0,81.0,8.0,rgb(0x0b1011),1.0)
+    gradient(mut out,10,x+20.0,24.0,148.0,75.0,5.0,rgb(0x10201f),rgb(0x0c1517))
+    let n: u64 = 11
+    if lcd {
+        // Monospaced display: shadow radius and opacity occupy the unused
+        // width and height fields. Text slots are channel, current, previous.
+        if glow > 0.0 {
+            paint(mut out,n,20.0,x+46.0,27.0,0.0,0.0,31.0,rgb(0x8fffd3),glow,2.0,1.0)
+            n += 1
+        }
+        paint(mut out,n,20.0,x+46.0,27.0,6.0,0.45,31.0,rgb(0x8fffd3),1.0,1.0,1.0)
+        n += 1
+        paint(mut out,n,19.0,x+23.0,70.0,142.0,23.0,15.0,rgb(0x8fffd3),1.0,0.0,1.0)
+    } else {
+        label(mut out,n,x+23.0,70.0,142.0,23.0,15.0,rgb(0x8fffd3),1.0,true)
+    }
+    paint(mut out,n+1,7.0,x+20.0,24.0,148.0,32.0,5.0,0.13,0.02,0.0,0.0)
+    paint(mut out,n+2,3.0,x+15.0,113.0,158.0,15.0,10.0,rgb(0x42494e),1.0,3.0,1.0)
+    gradient(mut out,n+3,x+16.0,130.0,156.0,42.0,20.0,gray(20.0),gray(97.0))
+    fill(mut out,n+4,x+17.0,131.0,154.0,40.0,19.0,rgb(0x151a1f),1.0)
+    paint(mut out,n+5,9.0,x+20.0,306.0,25.0,h-365.0,3.5,rgb(0x31373d),0.5,6.0,5.0)
+    paint(mut out,n+6,3.0,x+8.0,h-50.0,176.0,22.0,13.0,-1.0,0.65,4.0,1.0)
+    paint(mut out,n+7,3.0,x+8.0,h-51.0,176.0,22.0,13.0,rgb(0x32383f),1.0,4.0,1.0)
+    fill(mut out,n+8,x+21.0,h-48.0,9.0,9.0,4.5,gray(19.0),1.0)
+    fill(mut out,n+9,x+23.0,h-46.0,5.0,5.0,2.5,rgb(0x8fffd3),1.0)
+    n+10
+}
+
+pub fn signal(w: f64, h: f64, lights: i64, mut out: [f64]) -> u64 {
+    if out.len() < 100 { return 0 }
+    let mid = h/2.0
+    gradient(mut out,0,0.0,0.0,w,h,0.0,rgb(0x06111c),rgb(0x132e43))
+    scanlines(mut out,1,0.0,0.0,w,h,1.0,4.0,-2.0,0.24)
+    let i: u64 = 0
+    while i < 5 {
+        let x = w/2.0-59.0+i.to_f64()*24.0
+        let color = if i.to_i64() >= lights { rgb(0x244051) } else if i == 4 { rgb(0xff664b) } else { rgb(0x60eaff) }
+        paint(mut out,i+2,10.0,x,mid-38.0,x+22.0,mid-85.0,14.0,color,1.0,0.0,0.0)
+        i += 1
+    }
+    label(mut out,7,28.0,mid-19.0,w-56.0,46.0,34.0,-1.0,1.0,true)
+    paint(mut out,8,3.0,28.0,mid+36.0,w-56.0,20.0,12.0,rgb(0x60eaff),1.0,5.0,1.0)
+    paint(mut out,9,3.0,28.0,mid+63.0,w-56.0,25.0,17.0,rgb(0xadc9df),1.0,-1.0,1.0)
+    10
+}
+
+pub fn receiver_key(w: f64, h: f64, position: i64, pressed: bool, hover: bool,
+                    progress: f64, mut out: [f64]) -> u64 {
+    if out.len() < 50 { return 0 }
+    if position < 0 {
+        gradient(mut out,0,1.0,1.0,w-2.0,h-2.0,6.0,gray(31.0),gray(89.0))
+        gradient(mut out,1,3.0,3.0,w-6.0,h-6.0,4.0,rgb(0x0a1214),rgb(0x253032))
+        label(mut out,2,4.0,7.0,w-24.0,19.0,13.0,rgb(0x99eed5),1.0,true)
+        icon(mut out,3,w-15.0,16.0,11.0,rgb(0x99eed5),0.0)
+        return 4
+    }
+    if position < 2 {
+        let depth = if pressed { 1.0 } else { progress }
+        let x = if position == 0 { 2.0 } else { -75.0 }
+        let y = 2.0 + depth*1.5
+        let top = if pressed { gray(53.0) } else if hover { -1.0 } else { rgb(0xeef0f1) }
+        gradient(mut out,0,x,y,150.0,36.0-y,17.0,top,if pressed { gray(86.0) } else { rgb(0x8c9399) })
+        fill(mut out,1,x,y,150.0,36.0-y,17.0,-2.0,0.18*depth)
+        paint(mut out,2,4.0,x,y,150.0,36.0-y,17.0,-1.0,1.0,0.6,0.0)
+        fill(mut out,3,if position == 0 { 75.0 } else { 0.0 },2.0,1.0,34.0,0.0,gray(19.0),1.0)
+        icon(mut out,4,38.0,17.0+y,15.0,rgb(0x22272c),0.0)
+        return 5
+    }
+    gradient(mut out,0,1.0,1.0,w-2.0,h-2.0,15.0,rgb(0x252b30),rgb(0xe2e5e6))
+    fill(mut out,1,2.0,2.0,w-4.0,h-4.0,14.0,rgb(0x111619),1.0)
+    let y = if pressed { 5.0 } else { 3.0 }
+    let top = if pressed { rgb(0x82898e) } else if hover { -1.0 } else { rgb(0xf1f3f4) }
+    gradient(mut out,2,4.0,y,w-8.0,h-8.0,12.0,top,if pressed { rgb(0xd7dadd) } else { rgb(0x888f95) })
+    paint(mut out,3,4.0,4.0,y,w-8.0,h-8.0,12.0,-1.0,1.0,if pressed { 0.17 } else { 0.52 },0.0)
+    label(mut out,4,1.0,8.0,w-2.0,h-2.0,12.0,rgb(0x25292d),1.0,true)
+    5
+}
+
+pub enum ReceiverMotion { Signal, Afterglow, Press }
+pub fn receiver_motion(kind: ReceiverMotion, progress: f64) -> f64 {
+    let t = std.num.clamp(progress,0.0,1.0)
+    match kind {
+        .Signal => std.num.min(5.0,1.0+std.f64.floor(t*5.0))
+        .Afterglow => 0.28*(1.0-t)
+        .Press => if t < 0.32 { t/0.32 } else {
+            let distance = (1.0-t)/0.68
+            distance*distance
+        }
+    }
+}
+
+pub fn receiver_frame(kind: ReceiverMotion, elapsed: f64, reduced: bool, mut value: [f64]) -> bool {
+    if value.is_empty() { return true }
+    let duration = match kind { .Afterglow => 0.11, .Press => 0.16, .Signal => 0.16 }
+    let progress = if reduced { 1.0 } else { elapsed/duration }
+    value[0] = receiver_motion(kind,progress)
+    if value.len() > 1 { value[1] = 1.0/60.0 }
+    progress >= 1.0
+}
+
+@derive(std.Json)
+pub struct Dial {
+    pub changed: bool
+    pub number: u64 = 0
+    pub digits: str = "CH 00"
+    pub previous: str = ""
+    pub animate: bool = false
+}
+
+pub fn dial(previous: u64, number: u64) -> Dial {
+    Dial {
+        number, changed: previous != number, digits: "CH ${channel_digits(number)}",
+        previous: "CH ${channel_digits(previous)}",
+        animate: previous > 0 && previous != number
+    }
+}
+
+// Slot zero carries emboss offset, foreground opacity and highlight opacity.
+pub fn texture_batch(p: [f64], first: u64, mut out: [f64]) -> u64 {
+    if p.len() < 10 || out.len() < 8 || p[8] <= 0.0 { return 0 }
+    let mesh = p[0] == 9.0
+    if mesh {
+        if p[3] < 1.0 || p[9] <= 0.0 { return 0 }
+    } else if p[0] != 8.0 { return 0 }
+    let cols = if mesh { p[3].to_u64() } else { 1u64 }
+    let step = if mesh { p[9] } else { p[8] }
+    let height = if mesh { p[4] } else { p[4]-p[2] }
+    let width = if mesh { p[5] } else { p[3] }
+    out[0] = 0.0
+    out[1] = if mesh { 1.0 } else { 0.0 }
+    out[2] = if mesh { 1.0 } else { p[7] }
+    out[3] = if mesh { p[7] } else { 0.0 }
+    let n = 0u64
+    while n+1 < out.len()/4 {
+        let i = first+n
+        let row = i/cols
+        let y = row.to_f64()*step
+        if y >= height { break }
+        let stagger = if mesh { (row%2).to_f64()*0.5 } else { 0.0 }
+        let x = ((i%cols).to_f64()+stagger)*p[8]
+        rect(mut out,n+1,p[1]+x,p[2]+y,width,p[5])
+        n += 1
+    }
+    n
+}

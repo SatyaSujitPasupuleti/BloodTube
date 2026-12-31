@@ -1,0 +1,39 @@
+namespace tubecore
+
+// The same arrows move Guide focus while browsing and tune the receiver
+// during playback. Only a key delivered to the player can wake its controls.
+pub enum WindowAction { Pass, Consume, Play, Select(i64,i64), Channel(i64), Expand, Toggle }
+pub struct WindowResponse {
+    pub reveal: bool = false
+    pub blur: bool = false
+    pub action: WindowAction = .Pass
+}
+
+pub fn window_input(gesture: GuideGesture, key: Key, context: GuideContext, focus: Focus,
+                    counts: [i64]) -> WindowResponse {
+    if context.sheet { return WindowResponse {} }
+    if context.browsing {
+        let result = WindowResponse {}
+        if gesture is .Cell(tag) { result.blur = tag >= 0 }
+        result.action = match guide_response(gesture,context,counts) {
+            .Pass => .Pass
+            .Consume => .Consume
+            .Play => .Play
+            .Select(row,column) => .Select(row,column)
+        }
+        return result
+    }
+    if gesture is .Key(code) {
+        let plan = player_key(key,focus,context.modified)
+        let action: WindowAction = match plan.action {
+            .Pass => .Pass
+            .Consume => .Consume
+            .NextChannel => .Channel(1)
+            .PreviousChannel => .Channel(-1)
+            .Fullscreen => .Expand
+            .Toggle => .Toggle
+        }
+        return WindowResponse { action, reveal: plan.reveal }
+    }
+    WindowResponse {}
+}

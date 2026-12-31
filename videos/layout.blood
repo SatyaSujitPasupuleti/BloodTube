@@ -1,0 +1,191 @@
+namespace videos
+
+@export("bt_window_layout")
+priv fn window_layout(w: f64, h: f64, tabs: u64, live: bool, cinema: bool, author: bool, inspector: bool,
+                      browsing: bool, mut frames: [f64], mut controls: [f64], mut out: [u64]) -> bool {
+    if out.len() < 6 { return false }
+    let plan = tubecore.place_window(w,h,tabs,live,cinema,author,inspector,browsing,mut frames,mut controls) ?? return false
+    out[0] = plan.style
+    out[1] = plan.media
+    out[2] = plan.inspector
+    out[3] = plan.details
+    out[4] = plan.visibility
+    out[5] = if plan.redraw { 1 } else { 0 }
+    true
+}
+
+@export("bt_panel_adjust")
+priv fn panel_adjust(contained: bool, dx: f64, dy: f64, dw: f64, dh: f64, source: f64,
+                     x: f64, y: f64, w: f64, h: f64, ax: f64, ay: f64, mut transform: [f64]) -> bool {
+    tubecore.panel_adjust(contained,dx,dy,dw,dh,source,x,y,w,h,ax,ay,mut transform)
+}
+
+@export("bt_guide_reset")
+priv fn guide_reset(mut session: [i64]) {
+    if session.len() < 3 { return }
+    session[0] = 0
+    session[1] = 0
+    session[2] = 0
+}
+
+@export("bt_chrome")
+priv fn chrome(w: f64, h: f64, kind: u64, mut commands: [f64]) -> u64 {
+    tubecore.chrome(w,h,kind,mut commands)
+}
+
+@export("bt_button")
+priv fn button(w: f64, h: f64, style: i64, tag: i64, guide: bool, playback: bool,
+               toggle: bool, primary: bool, compact: bool, selected: bool, pressed: bool,
+               hover: bool, enabled: bool, focus: bool, tw: f64, th: f64, mut commands: [f64]) -> u64 {
+    if commands.len() < 100 { return 0 }
+    if guide {
+        return tubecore.guide_button(w,h,toggle,primary,selected,pressed,hover,enabled,focus,tw,th,mut commands)
+    }
+    if playback {
+        return tubecore.playback_button(w,h,primary,toggle,compact,enabled,hover,selected,pressed,focus,mut commands)
+    }
+    let role = tubecore.key_role(style,tag)
+    let n = tubecore.key_style(w,h,role,selected,pressed,hover,enabled,mut commands)
+    tubecore.focus_ring(w,h,n,focus,mut commands)
+}
+
+@export("bt_dial")
+priv fn dial(previous: u64, number: u64, mut output: [u8]) -> u64 {
+    write_result(std.json.encode(tubecore.dial(previous,number)),mut output)
+}
+
+@export("bt_receiver")
+priv fn receiver(w: f64, h: f64, lights: i64, glow: f64, mut out: [f64]) -> u64 {
+    if lights < 0 { tubecore.receiver_face(w,h,glow,mut out) } else { tubecore.signal(w,h,lights,mut out) }
+}
+
+@export("bt_receiver_key")
+priv fn receiver_key(w: f64, h: f64, position: i64, pressed: bool, hover: bool,
+                     depth: f64, mut out: [f64]) -> u64 {
+    tubecore.receiver_key(w,h,position,pressed,hover,depth,mut out)
+}
+
+@export("bt_guide_surface")
+priv fn guide_surface(w: f64, h: f64, mut session: [i64], mut metrics: [f64], mut frames: [f64]) {
+    if session.len() < 3 || metrics.len() < 8 || frames.len() < 176 { return }
+    let row = session[0].to_u64()
+    tubecore.guide_layout(w,h,row,mut metrics)
+    tubecore.guide_frames(w,h,row,mut frames)
+    session[2] = metrics[1].to_i64()
+}
+
+@export("bt_tile_frames")
+priv fn tile_frames(w: f64, measured: f64, letters: u64, creator: bool, mut out: [f64]) {
+    tubecore.tile_frames(w,measured,letters,creator,mut out)
+}
+
+@export("bt_panel_fit")
+priv fn panel_fit(sw: f64, sh: f64, x: f64, y: f64, w: f64, h: f64, mut out: [f64]) {
+    tubecore.panel_fit(sw,sh,x,y,w,h,mut out)
+}
+
+@export("bt_mini_size")
+priv fn mini_size(sw: f64, sh: f64, w: f64, h: f64, title: f64, previous: f64,
+                  visible: bool, width: f64, saved: f64, mut out: [f64]) -> bool {
+    tubecore.mini_size(sw,sh,w,h,title,previous,tubecore.panel_width(visible,width,saved),mut out)
+}
+
+@export("bt_inspector_frames")
+priv fn inspector_frames(w: f64, h: f64, mut out: [f64]) {
+    tubecore.inspector_frames(w,h,mut out)
+}
+
+@export("bt_row_chrome")
+priv fn row_chrome(w: f64, h: f64, hover: bool, pressed: bool, duration: u64,
+                   frames: [f64], mut out: [f64]) -> u64 {
+    tubecore.shelf_row(w,h,hover,pressed,duration,frames,mut out)
+}
+
+@export("bt_seek_chrome")
+priv fn seek_chrome(x: f64, y: f64, w: f64, h: f64, knob: bool, pressed: bool,
+                    value: f64, low: f64, high: f64, mut out: [f64]) -> u64 {
+    tubecore.seek_chrome(x,y,w,h,knob,pressed,value,low,high,mut out)
+}
+
+@export("bt_board_paint")
+priv fn board_paint(w: f64, h: f64, split: f64, mut out: [f64]) -> u64 {
+    tubecore.guide_panel(w,h,split,mut out)
+}
+
+@export("bt_cell_paint")
+priv fn cell_paint(w: f64, h: f64, preview: bool, selected: bool, numbered: bool,
+                   hover: bool, pressed: bool, focus: bool, item: bool, duration: u64,
+                   artWidth: f64, artHeight: f64, mut out: [f64]) -> u64 {
+    tubecore.guide_program(w,h,tubecore.GuidePaint {
+        preview, selected, numbered, hover, pressed, focus, item, duration, artWidth, artHeight
+    },mut out)
+}
+
+@export("bt_motion")
+priv fn motion(kind: i64, elapsed: f64, reduced: bool, mut value: [f64]) -> bool {
+    let target: tubecore.ReceiverMotion = match kind {
+        0 => .Signal
+        1 => .Afterglow
+        2 => .Press
+        _ => return true
+    }
+    tubecore.receiver_frame(target,elapsed,reduced,mut value)
+}
+
+@export("bt_mini_origin")
+priv fn mini_origin(x: f64, y: f64, w: f64, h: f64, pw: f64, ph: f64,
+                    visible: bool, ox: f64, oy: f64, mut out: [f64]) {
+    tubecore.mini_origin(x,y,w,h,pw,ph,visible,ox,oy,mut out)
+}
+
+@export("bt_guide_well")
+priv fn guide_well(x: f64, y: f64, w: f64, h: f64, radius: f64, mut commands: [f64]) -> u64 {
+    tubecore.guide_well(x,y,w,h,radius,mut commands)
+}
+
+@export("bt_browser_view")
+priv fn browser_view(section: i64, width: f64, depth: u64, mut out: [i64]) -> i64 {
+    if out.len() < 2 { return 0 }
+    let view = tubecore.browser_view(section,width,depth)
+    out[0] = if view.back { 1 } else { 0 }
+    out[1] = view.selected
+    match view.content { .Wait => 0, .Shelves => 1, .Guide => 2, .Receiver => 3 }
+}
+
+@export("bt_color")
+priv fn color(token: f64, alpha: f64, mut out: [f64]) -> i64 {
+    if out.len() < 3 { return 0 }
+    match tubecore.classic_color(token,alpha) {
+        .White => 0
+        .Secondary => 1
+        .Label => 4
+        .Gray(white,opacity) => { out[0] = white; out[1] = opacity; 2 }
+        .RGB(r,g,b) => { out[0] = r; out[1] = g; out[2] = b; 3 }
+    }
+}
+
+@export("bt_player_chrome")
+priv fn player_chrome(w: f64, h: f64, bare: bool, live: bool, mut commands: [f64]) -> u64 {
+    tubecore.player_chrome(w,h,bare,live,mut commands)
+}
+
+@export("bt_inline_fit")
+priv fn inline_fit(attached: bool, handed_off: bool, sw: f64, sh: f64, x: f64, y: f64,
+                   w: f64, h: f64, mut out: [f64]) -> bool {
+    tubecore.inline_fit(attached,handed_off,sw,sh,x,y,w,h,mut out)
+}
+
+@export("bt_listing_bounds")
+priv fn listing_bounds(command: [f64], line: f64, measured: f64, mut out: [f64]) -> bool {
+    tubecore.listing_bounds(command,line,measured,mut out)
+}
+
+@export("bt_texture_batch")
+priv fn texture_batch(command: [f64], first: u64, mut out: [f64]) -> u64 {
+    tubecore.texture_batch(command,first,mut out)
+}
+
+@export("bt_source_fit")
+priv fn source_fit(fresh: bool, sw: f64, sh: f64, x: f64, y: f64, w: f64, h: f64, mut out: [f64]) -> bool {
+    tubecore.source_fit(fresh,sw,sh,x,y,w,h,mut out)
+}

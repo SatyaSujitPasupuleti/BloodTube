@@ -1,0 +1,65 @@
+namespace tubecore
+
+test "reloading a native item invalidates earlier audio callbacks and keeps actual selection independent" {
+    let load = audio_step(AudioEvent { event: "load" })
+    let again = audio_step(AudioEvent { state: load.state.clone(), event: "load" })
+    let input = AudioEvent { event: "loaded", token: load.state.generation, state: again.state,
+        tags: ["ar","en"], names: ["Arabic","English"] }
+    assert !audio_step(input).accepted
+    input.token = input.state.generation
+    let ready = audio_step(input)
+    assert ready.accepted && ready.select == -1 && ready.menus[0].selected == -1
+    assert audio_checkmark(1,2,0) == 1 && audio_checkmark(-1,2,0) == -1
+    assert audio_checkmark(2,2,1) == -1 && audio_checkmark(1,2,1) == -2
+    input.state = ready.state.clone()
+    assert !audio_step(input).accepted
+    let choice = audio_step(AudioEvent { state: ready.state, event: "choose", index: 1 })
+    assert choice.select == 1 && choice.state.preferred == "en"
+    let direct = audio_step(AudioEvent { state: choice.state, event: "direct", tags: ["en","fr"], original: "fr" })
+    assert direct.menus[0].language == "en" && direct.menus[0].selected == 0
+    assert !audio_step(AudioEvent { state: direct.state.clone(), event: "choose", index: 1 }).accepted
+    let stage = audio_step(AudioEvent { state: direct.state, event: "stage", index: 1 })
+    assert stage.state.requested == "fr" && stage.state.preferred == "en"
+    let commit = audio_step(AudioEvent { state: stage.state, event: "commit" })
+    assert commit.state.preferred == "fr"
+    let reset = audio_step(AudioEvent { state: commit.state, event: "reset" })
+    assert reset.state.preferred == "" && !reset.menus[0].enabled
+}
+
+test "a failed group finishes once and never consumes the next item callback" {
+    let load = audio_step(AudioEvent { event: "load", state: AudioSession { preferred: "en" } })
+    assert command_order(load.commands) == "unbind,menu,discover"
+    let result = AudioEvent { event: "loaded", token: 1, state: load.state, matches: false,
+        tags: ["ar","en"], names: ["Arabic","English"] }
+    assert !audio_step(result).accepted
+    result.matches = true
+    result.available = false
+    let failed = audio_step(result)
+    assert failed.accepted && !failed.state.pending && failed.commands.is_empty()
+    result.available = true
+    result.state = failed.state
+    assert !audio_step(result).accepted
+    let next = audio_step(AudioEvent { event: "load", state: result.state.clone() })
+    result.state = next.state
+    assert !audio_step(result).accepted
+    result.token = 2
+    let ready = audio_step(result)
+    assert command_order(ready.commands) == "menu,bind,select,sync" && ready.select == 1
+    let stale = audio_step(AudioEvent { event: "choose", state: ready.state, index: 0, matches: false })
+    assert !stale.accepted && stale.state.preferred == "en"
+    let absent = audio_step(AudioEvent { event: "load", available: false })
+    assert !absent.state.pending && command_order(absent.commands) == "unbind,menu"
+}
+
+test "direct audio uses the staged menu slot including the optional default entry" {
+    let start = audio_step(AudioEvent { event: "direct", tags: ["de","fr"] })
+    assert start.state.defaultEntry && !audio_step(AudioEvent { event: "stage", state: start.state.clone(), index: 3 }).accepted
+    let pending = audio_step(AudioEvent { event: "stage", state: start.state.clone(), index: 2 })
+    assert pending.state.requested == "fr" && pending.state.preferred.is_empty()
+    let reset = audio_step(AudioEvent { event: "direct", state: pending.state.clone(), tags: ["de","fr"] })
+    assert !audio_step(AudioEvent { event: "commit", state: reset.state }).accepted
+    let committed = audio_step(AudioEvent { event: "commit", state: pending.state })
+    assert committed.state.preferred == "fr" && !committed.state.staged
+    let original = audio_step(AudioEvent { event: "stage", state: start.state, index: 0 })
+    assert original.state.staged && original.state.requested.is_empty()
+}

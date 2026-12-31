@@ -1,0 +1,127 @@
+namespace videos
+
+// The adapter owns the byte buffer. Return the required byte count so large
+// responses can be retried without retaining a pointer across the ABI.
+priv fn write_result(value: str, mut output: [u8]) -> u64 {
+    if value.len() <= output.len() {
+        let i: u64 = 0
+        while i < value.len() {
+            output[i] = value.byte(i)
+            i += 1
+        }
+    }
+    value.len()
+}
+
+@export("bt_media")
+priv fn media(input: [u8], direct: bool, mut output: [u8]) -> u64 {
+    write_result(tubecore.extractor_sources(input,direct), mut output)
+}
+
+@export("bt_captions")
+priv fn decode_captions(input: [u8], flag: bool, mut output: [u8]) -> u64 {
+    write_result(std.json.encode(tubecore.caption_sheet(input)), mut output)
+}
+
+@derive(std.Json)
+priv struct FeedRequest { pub base: Vec<str>, pub text: str }
+
+@export("bt_feeds")
+priv fn feed_selection(input: [u8], television: bool, mut output: [u8]) -> u64 {
+    let text = std.text.from_utf8_slice(input) ?? return 0
+    let request = std.json.decode<FeedRequest>(text) ?? return 0
+    let selection = tubecore.feeds(request.base, request.text, television)
+    write_result(std.json.encode(selection), mut output)
+}
+
+@export("bt_shelves")
+priv fn shelf_plan(input: [u8], hero: bool, mut output: [u8]) -> u64 {
+    write_result(tubecore.page_document(input,hero),mut output)
+}
+
+@export("bt_page_event")
+priv fn page_event(input: [u8], flag: bool, mut output: [u8]) -> u64 {
+    let text = std.text.from_utf8_slice(input) ?? return 0
+    let request = std.json.decode<tubecore.PageEvent>(text) ?? return 0
+    write_result(std.json.encode(tubecore.page_transition(move request)),mut output)
+}
+
+@export("bt_complete")
+priv fn complete(input: [u8], station: bool, mut output: [u8]) -> u64 {
+    let text = std.text.from_utf8_slice(input) ?? return 0
+    let reply = std.json.decode<tubecore.BrowseReply>(text) ?? return 0
+    write_result(std.json.encode(tubecore.browse_reply(move reply,station)),mut output)
+}
+
+@export("bt_home")
+priv fn home(input: [u8], unused: bool, mut output: [u8]) -> u64 {
+    let text = std.text.from_utf8_slice(input) ?? return 0
+    let intent = std.json.decode<tubecore.HomeIntent>(text) ?? return 0
+    write_result(std.json.encode(tubecore.home_event(move intent)),mut output)
+}
+
+@export("bt_browser_action")
+priv fn browser_action(input: [u8], button: bool, mut output: [u8]) -> u64 {
+    let text = std.text.from_utf8_slice(input) ?? return 0
+    let request = std.json.decode<tubecore.BrowserIntent>(text) ?? return 0
+    write_result(std.json.encode(tubecore.browser_action(request,button)),mut output)
+}
+
+@export("bt_library")
+priv fn library(input: [u8], lookup: bool, mut output: [u8]) -> u64 {
+    if lookup { return write_result(std.json.encode(tubecore.library_index(input)),mut output) }
+    write_result(tubecore.edit_library(input),mut output)
+}
+
+@export("bt_inspector")
+priv fn inspector(input: [u8], discussion: bool, mut output: [u8]) -> u64 {
+    write_result(tubecore.inspector_document(input),mut output)
+}
+
+@export("bt_finish_feeds")
+priv fn finish_feeds(input: [u8], accept: bool, mut output: [u8]) -> u64 {
+    let text = std.text.from_utf8_slice(input) ?? return 0
+    let request = std.json.decode<tubecore.FeedEdit>(text) ?? return 0
+    write_result(std.json.encode(tubecore.finish_feeds(request,accept)),mut output)
+}
+
+@export("bt_listings")
+priv fn listings(input: [u8], waiting: bool, mut output: [u8]) -> u64 {
+    write_result(tubecore.guide_document(input),mut output)
+}
+
+@export("bt_creator")
+priv fn creator(input: [u8], reply: bool, mut output: [u8]) -> u64 {
+    let text = std.text.from_utf8_slice(input) ?? return 0
+    let lookup = std.json.decode<tubecore.CreatorLookup>(text) ?? return 0
+    write_result(std.json.encode(tubecore.creator_action(lookup,reply)),mut output)
+}
+
+@export("bt_direct")
+priv fn direct_plan(input: [u8], muted: bool, mut output: [u8]) -> u64 {
+    let text = std.text.from_utf8_slice(input) ?? return 0
+    let request = std.json.decode<tubecore.DecoderOpen>(text) ?? return 0
+    let plan = tubecore.open_decoder(move request,muted) ?? return 0
+    // The macOS renderer needs CPU-readable frames for the sample buffer layer.
+    plan.options.push(["hwdec","videotoolbox-copy"])
+    write_result(std.json.encode(plan),mut output)
+}
+
+@export("bt_source_fields")
+priv fn source_fields(mut output: [u8]) -> u64 {
+    write_result(std.json.encode(tubecore.SourceFields {}),mut output)
+}
+
+@export("bt_playback_address")
+priv fn playback_address(protocol: [u8], domain: [u8], credentials: bool, caption: bool) -> bool {
+    let scheme = std.text.from_utf8_slice(protocol) ?? return false
+    let host = std.text.from_utf8_slice(domain) ?? return false
+    tubecore.playback_address(scheme,host,credentials,caption)
+}
+
+@export("bt_track_step")
+priv fn track_step(input: [u8], flag: bool, mut output: [u8]) -> u64 {
+    let text = std.text.from_utf8_slice(input) ?? return 0
+    let event = std.json.decode<tubecore.TrackEvent>(text) ?? return 0
+    write_result(std.json.encode(tubecore.track_step(event)),mut output)
+}

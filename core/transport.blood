@@ -1,0 +1,125 @@
+namespace tubecore
+
+// User input is separate from the periodic player observations. The queue
+// belongs to the opened video even when browsing has replaced the search rows.
+@derive(std.Json)
+pub struct TransportInput {
+    pub event: str
+    pub direct: bool = false
+    pub position: f64 = 0.0
+    pub offset: f64 = 0.0
+    pub playing: bool = false
+    pub ended: bool = false
+    pub allowed: bool = false
+    pub muted: bool = false
+    pub delta: i64 = 0
+    pub backward: i64 = -1
+    pub forward: i64 = -1
+    pub count: i64 = 0
+    pub live: bool = false
+}
+
+@derive(std.Json)
+pub struct TransportPlan {
+    pub adaptive: bool = false
+    pub direct: bool = false
+    pub commands: Vec<str> = []
+    pub slot: i64 = -1
+    pub target: f64 = 0.0
+    pub timestamp: str = ""
+    pub muted: bool = false
+}
+
+pub fn transport_input(input: TransportInput) -> TransportPlan {
+    // While replacing a stream both players may still be attached. Only
+    // visibility enforcement may interrupt the outgoing player.
+    let result = TransportPlan { adaptive: !input.direct, direct: input.direct }
+    match input.event {
+        "policy" => {
+            if !input.allowed {
+                result.adaptive = true
+                result.direct = true
+                result.commands.push("pause")
+            }
+        }
+        "seek" => {
+            result.target = seek_target(input.position,input.offset,0.0) ?? return result
+            result.timestamp = start_position(result.target)
+            result.commands.push("seek")
+        }
+        "move" => {
+            let slot = if input.delta < 0 { input.backward } else { input.forward }
+            if slot == -2 { result.commands.push("beep") }
+            else if slot >= 0 && input.live {
+                // One past the last slot asks the tuner to shuffle its lineup.
+                result.slot = slot
+                result.commands.push("station")
+            } else if slot >= 0 && slot < input.count {
+                result.slot = slot
+                result.commands.push("video")
+            }
+        }
+        "toggle" => {
+            match toggle(input.playing,input.ended,input.allowed) {
+                .Ignore => {}
+                .Pause => result.commands = ["pause","refresh"]
+                .Resume => result.commands = ["resume","refresh"]
+                .Replay => result.commands = ["rewind","resume","refresh"]
+            }
+        }
+        "mute" => {
+            result.muted = !input.muted
+            result.commands = ["sound","refresh"]
+        }
+        _ => {}
+    }
+    result
+}
+
+// One refresh can service a floating video and a visible browser together.
+// The engine continues receiving pulses so visibility policy is still enforced.
+pub struct RefreshPlan {
+    pub panel: bool
+    pub mini: bool
+    pub guide: bool
+    pub deck: bool
+    pub pulse: bool
+}
+
+pub fn fit_sample_panel(active: bool, direct: bool, captions: bool) -> bool {
+    active && (direct || captions)
+}
+
+pub fn refresh_plan(browsing: bool, guide: bool, mini: bool, panel: bool, direct: bool,
+                    captions: bool, adaptive: bool) -> RefreshPlan {
+    RefreshPlan {
+        panel: fit_sample_panel(panel,direct,captions), mini
+        guide: browsing && guide, deck: !browsing
+        pulse: direct || adaptive
+    }
+}
+
+// System PiP can finish sending callbacks after its video has detached.
+// Play and pause requests are absolute, unlike the inline toggle button.
+pub enum SamplePlayback { Ignore, Pause, Resume }
+
+pub fn sample_play(current: bool, playing: bool) -> SamplePlayback {
+    if !current { .Ignore } else if playing { .Resume } else { .Pause }
+}
+
+pub fn sample_resize(current: bool, width: i64, height: i64) -> bool {
+    current && width > 0 && height > 0
+}
+
+priv fn seek_target(position: f64, offset: f64, duration: f64) -> Option<f64> {
+    let target = position + offset
+    // Reject invalid clocks and unrepresentable millisecond timestamps.
+    if !(target > -9.0e15 && target < 9.0e15) { return .None }
+    if duration > 0.0 && target > duration { return .Some(duration) }
+    .Some(std.num.max(0.0,target))
+}
+
+pub fn sample_skip(current: bool, position: f64, offset: f64, duration: f64) -> Option<f64> {
+    if !current { return .None }
+    seek_target(position,offset,duration)
+}

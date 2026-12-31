@@ -1,0 +1,104 @@
+namespace tubecore
+
+// The adapter binds source indexes to opaque AVFoundation objects or stream
+// dictionaries. Placeholder entries deliberately have no backing resource.
+@derive(std.Json)
+pub struct Choice {
+    pub title: str
+    pub source: i64 = -1
+    pub tag: i64 = 0
+}
+
+@derive(std.Json)
+pub struct Options {
+    pub items: Vec<Choice> = []
+    pub selected: i64 = -1
+    pub enabled: bool
+    pub hint: str = ""
+    pub language: str = ""
+}
+
+@derive(std.Json)
+pub struct ResolutionMenu { pub levels: Vec<Level>, pub limit: i64 }
+
+pub fn resolution_menu(input: ResolutionMenu) -> Options {
+    let enabled = !input.levels.is_empty()
+    let result = Options { enabled, selected: 0 }
+    result.items.push(Choice { title: if enabled { "Auto" } else { "Source" } })
+    let i: i64 = 0
+    for level in input.levels {
+        if result.selected == 0 && level.height > 0 && level.height <= input.limit {
+            result.selected = i+1
+        }
+        result.items.push(Choice { title: level.title.clone(), source: i, tag: level.height })
+        i += 1
+    }
+    result
+}
+
+@derive(std.Json)
+pub struct AudioMenu {
+    pub tags: Vec<str>
+    pub names: Vec<str>
+    pub preferred: str
+    pub original: str
+}
+
+priv fn selected_language(tags: Vec<str>, preferred: str, original: str, direct: bool) -> str {
+    if tags.len() < 2 { return "" }
+    if !preferred.is_empty() && tags.contains(preferred) { return preferred.clone() }
+    if direct && tags.contains(original) { return original.clone() }
+    ""
+}
+
+pub fn audio_menu(input: AudioMenu, direct: bool) -> Options {
+    let enabled = input.tags.len() > 1
+    let result = Options {
+        enabled
+        hint: if enabled { "Choose a soundtrack for this video. Changing 4K audio can briefly rebuffer." }
+            else { "No alternate audio tracks available for this stream." }
+    }
+    result.language = selected_language(input.tags,input.preferred,input.original,direct)
+    let used = Set.new<str>()
+    if !enabled || (direct && result.language.is_empty()) {
+        let label = "Audio · Default"
+        let _ = used.insert(label.clone())
+        result.items.push(Choice { title: label })
+        result.selected = 0
+    }
+    if !enabled { return result }
+    let i: u64 = 0
+    for tag in input.tags {
+        let name = if i < input.names.len() { input.names[i].clone() } else { tag.clone() }
+        let base = "Audio · $name"
+        let title = base.clone()
+        let n: u64 = 2
+        while !used.insert(title.clone()) {
+            title = "$base ($n)"
+            n += 1
+        }
+        if !result.language.is_empty() && tag == result.language { result.selected = result.items.len().to_i64() }
+        result.items.push(Choice { title, source: i.to_i64() })
+        i += 1
+    }
+    result
+}
+
+// The automatic choice also has a complete playback configuration. Keep it
+// after the advertised levels so those source indices never shift.
+@derive(std.Json)
+pub struct ResolutionBinding {
+    pub menu: Options
+    pub levels: Vec<Level>
+}
+
+pub fn resolution_binding(move input: ResolutionMenu, loading: bool) -> ResolutionBinding {
+    let menu = resolution_menu(input)
+    if loading { menu.items[0].title = "Auto" }
+    let automatic = Level {
+        height: 0, width: 0, peak: 0.0, exact: false, title: menu.items[0].title.clone()
+    }
+    menu.items[0].source = input.levels.len().to_i64()
+    input.levels.push(automatic)
+    ResolutionBinding { menu, levels: input.levels }
+}

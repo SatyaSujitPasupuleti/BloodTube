@@ -1,0 +1,133 @@
+namespace videos
+
+@export("bt_quality")
+priv fn quality(input: [u8], flag: bool, mut output: [u8]) -> u64 {
+    let text = std.text.from_utf8_slice(input) ?? return 0
+    let options = std.json.decode<tubecore.ResolutionMenu>(text) ?? return 0
+    write_result(std.json.encode(tubecore.resolution_binding(move options,false)),mut output)
+}
+
+@export("bt_soundtrack")
+priv fn soundtrack(input: [u8], unused: bool, mut output: [u8]) -> u64 {
+    let text = std.text.from_utf8_slice(input) ?? return 0
+    let options = std.json.decode<tubecore.AudioEvent>(text) ?? return 0
+    write_result(std.json.encode(tubecore.audio_step(options)),mut output)
+}
+
+@export("bt_audio_checkmark")
+priv fn audio_checkmark(active: i64, count: i64, displayed: i64) -> i64 {
+    tubecore.audio_checkmark(active,count,displayed)
+}
+
+// Translate macOS virtual key codes at the platform boundary.
+@export("bt_window_input")
+priv fn window_input(kind: i64, value: i64, dx: i64, mut session: [i64],
+                      section: i64, browsing: bool, sheet: bool, preview: bool, editing: bool,
+                      modified: bool, live: bool, cinema: bool, repeating: bool, ready: bool,
+                      full_key: bool, counts: [i64], mut out: [i64]) -> i64 {
+    if out.len() < 4 || session.len() < 3 { return 0 }
+    let key: tubecore.GuideInput = match value {
+        123 => .Left
+        124 => .Right
+        125 => .Down
+        126 => .Up
+        121 => .Next
+        116 => .Previous
+        36 => .Accept
+        76 => .Accept
+        _ => .Other
+    }
+    let gesture: tubecore.GuideGesture = match kind {
+        0 => .Key(key)
+        1 => .Cell(value)
+        2 => .Page(value)
+        3 => .Step(value,dx)
+        _ => return 0
+    }
+    let context = tubecore.GuideContext { row: session[0], column: session[1], capacity: session[2], section,browsing,sheet,preview,editing,modified }
+    let player: tubecore.Key = match value {
+        126 => .NextChannel
+        125 => .PreviousChannel
+        53 => .Escape
+        49 => .Space
+        _ => if full_key { .Fullscreen } else { .Unknown }
+    }
+    let focus = tubecore.Focus { live, cinema, repeating, editing, ready }
+    let plan = tubecore.window_input(gesture,player,context,focus,counts)
+    out[0] = if plan.reveal { 1 } else { 0 }
+    out[1] = if plan.blur { 1 } else { 0 }
+    match plan.action {
+        .Pass => 0
+        .Consume => 1
+        .Play => 2
+        .Select(y,x) => {
+            session[0] = y
+            session[1] = x
+            out[2] = y
+            out[3] = x
+            3
+        }
+        .Channel(delta) => { out[2] = delta; 4 }
+        .Expand => 5
+        .Toggle => 6
+    }
+}
+
+@export("bt_caption_layout")
+priv fn caption_layout(bitmap: bool, w: f64, h: f64, inset: f64, mw: f64, mh: f64, mut out: [f64]) {
+    tubecore.caption_paint(bitmap,w,h,inset,mw,mh,mut out)
+}
+
+priv fn read_caption(state: [u64]) -> tubecore.CaptionState {
+    let target: tubecore.CaptionTarget = match state[2] {
+        1 => .Panel
+        2 => .Samples
+        _ => .Inline
+    }
+    tubecore.CaptionState { generation: state[0], index: state[1], target }
+}
+
+priv fn write_caption(cue: tubecore.CaptionState, mut state: [u64]) {
+    state[0] = cue.generation
+    state[1] = cue.index
+    state[2] = match cue.target { .Inline => 0, .Panel => 1, .Samples => 2 }
+}
+
+@export("bt_caption_detach")
+priv fn caption_detach(mut state: [u64]) {
+    if state.len() < 4 { return }
+    let cue = tubecore.detach_caption(read_caption(state))
+    write_caption(cue,mut state)
+    state[3] = 0
+}
+
+@export("bt_caption_clock")
+priv fn caption_clock(state: [u64], timed: bool, direct: bool) -> i64 {
+    if state.len() < 4 { return 0 }
+    match tubecore.caption_clock(state[1],timed,direct) {
+        .Idle => 0
+        .Clear => 1
+        .Native => 2
+        .Direct => 3
+    }
+}
+
+@export("bt_caption_frame")
+priv fn caption_frame(times: [f64], position: f64, generation: u64, floating: bool, panel: bool,
+                      moved: bool, mut state: [u64]) -> i64 {
+    if state.len() < 4 { return 0 }
+    let frame = tubecore.caption_frame(read_caption(state),times,position,generation,floating,panel,moved)
+    write_caption(frame.state,mut state)
+    state[3] = if frame.redraw { 1 } else { 0 }
+    match frame.delivery {
+        .None => 0
+        .Panel => 1
+        .Rasterize => 2
+        .Clear => 3
+    }
+}
+
+@export("bt_caption_raster")
+priv fn caption_raster(w: i64, h: i64, iw: i64, ih: i64, mut box: [i64]) -> bool {
+    tubecore.caption_raster(w,h,iw,ih,mut box)
+}

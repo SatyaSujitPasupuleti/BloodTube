@@ -1,0 +1,101 @@
+namespace tubecore
+
+// Inside-out Fisher-Yates. Each input slot i holds a uniform draw from 0 through i.
+// The caller supplies a spare draw for the no-repeat swap at a rotation boundary.
+pub fn rotation(mut order: [u64], previous: u64, spare: u64) {
+    let i: u64 = 0
+    while i < order.len() {
+        let j = order[i] % (i + 1)
+        if j != i { order[i] = order[j] }
+        order[j] = i
+        i += 1
+    }
+    if i > 1 && order[0] == previous {
+        let other = 1 + spare % (i - 1)
+        order[0] = order[other]
+        order[other] = previous
+    }
+}
+
+pub fn channel(current: i64, delta: i64, count: i64) -> i64 {
+    if count <= 0 { return -1 }
+    ((current + delta) % count + count) % count
+}
+
+@derive(std.Json)
+pub struct LineupRequest {
+    pub groups: Vec<Vec<str>>
+    pub used: Vec<str>
+    pub completed: u64
+    pub depth: u64
+}
+
+@derive(std.Json)
+pub struct StationPick {
+    pub token: i64 = 0
+    pub index: u64 = 0
+    pub group: u64
+    pub row: u64
+    pub extract: ExtractRequest
+}
+
+priv fn nominate(mut seen: Set<str>, mut picks: Vec<StationPick>, key: str, group: u64, row: u64) -> bool {
+    if !channel_id(std.bytes.of_str(key)) || !seen.insert(key.clone()) { return false }
+    picks.push(StationPick { group, row, extract: media_request(resource_url(key,.Uploads),true) })
+    true
+}
+
+// Reserve one channel per completed feed. Only fill spare slots when all
+// feeds have finished, so the fastest network response cannot take every slot.
+pub fn lineup(request: LineupRequest, finished: bool) -> Vec<StationPick> {
+    let seen = Set.new<str>()
+    let picks: Vec<StationPick> = []
+    for key in request.used { let _ = seen.insert(key.clone()) }
+    if seen.len() >= 6 || request.completed >= request.groups.len() { return picks }
+    let first = request.completed
+    let row: u64 = 0
+    for key in request.groups[first] {
+        if nominate(mut seen,mut picks,key,first,row) { break }
+        row += 1
+    }
+    if !finished { return picks }
+    row = 0
+    while row < request.depth && seen.len() < 6 {
+        let i: u64 = 0
+        for group in request.groups {
+            if row < group.len() {
+                let _ = nominate(mut seen,mut picks,group[row],i,row)
+                if seen.len() >= 6 { return picks }
+            }
+            i += 1
+        }
+        row += 1
+    }
+    picks
+}
+
+@derive(std.Json)
+pub struct Tuner {
+    pub label: str
+    pub banner: str
+    pub query: str
+    pub input: str
+}
+
+priv fn channel_digits(number: u64) -> str {
+    if number < 10 { "0$number" } else { "$number" }
+}
+
+pub fn tuner(name: str, slot: u64) -> Tuner {
+    let number = slot + 1
+    let digits = channel_digits(number)
+    let query = feeds([name.clone()],"",true).queries[0].clone()
+    Tuner { label: "$digits   $name", banner: "CH $digits   /   $name", input: "ytsearch24:$query", query }
+}
+
+pub enum TuneResult { Stale, NoSignal, Cache, Evict }
+pub fn tuned(active: bool, token: i64, current: i64, items: u64, cached: u64) -> TuneResult {
+    if !active || token != current { return .Stale }
+    if items == 0 { return .NoSignal }
+    if cached >= 24 { .Evict } else { .Cache }
+}

@@ -1,0 +1,136 @@
+namespace tubecore
+
+test "a validated master shares its audio row and keeps its levels paired" {
+    let text = "{\"formats\":[{\"manifest_url\":\"master\",\"height\":1080,\"vcodec\":\"avc1\",\"acodec\":\"none\"},{\"manifest_url\":\"master\",\"vcodec\":\"none\",\"acodec\":\"mp4a\"}],\"language\":\"es\"}"
+    let view = std.json.decode<PlaybackSources>(playback_sources(std.bytes.of_str(text),true))?
+    assert view.streams.len() == 1 && view.streams[0] == "master"
+    assert view.levels[0][0].height == 1080 && view.original == "es"
+}
+
+test "direct sources retain the winning video headers, original audio and all dubs" {
+    let text = "{\"formats\":[{\"url\":\"en-url\",\"format_id\":\"140\",\"protocol\":\"https\",\"vcodec\":\"none\",\"acodec\":\"mp4a\",\"language\":\"en\",\"language_preference\":10},{\"url\":\"es-url\",\"language\":\"es\",\"protocol\":\"https\",\"vcodec\":\"none\",\"acodec\":\"mp4a\"},null,{\"url\":\"first\",\"height\":2160,\"ua\":\"first-agent\",\"protocol\":\"https\",\"vcodec\":\"vp9\",\"acodec\":\"none\"},{\"url\":\"last\",\"height\":2160,\"ua\":\"final-agent\",\"protocol\":\"https\",\"vcodec\":\"vp9\",\"acodec\":\"none\"}],\"language\":\"ar\"}"
+    let view = std.json.decode<PlaybackSources>(playback_sources(std.bytes.of_str(text),true))?
+    let direct = view.tracks.get("2160")?
+    assert direct.video == "last" && direct.ua == "final-agent"
+    assert direct.audio == "en-url" && direct.cache == "32MiB"
+    assert view.original == "en" && view.dubs.get("es")?.url == "es-url"
+    let adaptive = std.json.decode<PlaybackSources>(playback_sources(std.bytes.of_str(text),false))?
+    assert adaptive.tracks.len() == 0 && adaptive.dubs.len() == 2
+}
+
+test "extractor numbers cannot refer to a different validated address" {
+    let text = "{\"formats\":[{\"url\":\"video\",\"height\":2160,\"protocol\":\"https\",\"vcodec\":\"vp9\",\"acodec\":\"none\"},{\"url\":1,\"protocol\":\"https\",\"format_id\":\"140\"}]}"
+    let view = std.json.decode<PlaybackSources>(playback_sources(std.bytes.of_str(text),true))?
+    assert view.tracks.len() == 0 && view.streams.is_empty()
+}
+
+test "decoder selection follows the popup and preserves the original dub on fallback" {
+    let dubs = Map.new<str,AudioSource>()
+    dubs.insert("ar",AudioSource { url: "arabic" })
+    dubs.insert("en",AudioSource { url: "english" })
+    let request = DecoderRequest {
+        source: DirectSource { audio: "fallback", video: "vp9" },
+        dubs, languages: ["ar","en"], original: "en", preferred: "ar", position: 1.9996
+    }
+    request.source.height = 1440
+    let qhd = decoder_plan(request,true).budget
+    assert qhd.burst == qhd.steady+1
+    request.source.height = 2160
+    let plan = decoder_plan(request,true)
+    assert plan.budget.burst == plan.budget.steady+2
+    assert plan.audio == "arabic" && plan.video == "vp9"
+    let offset = ""
+    let mute = ""
+    for option in plan.options {
+        if option[0] == "start" { offset = option[1].clone() }
+        if option[0] == "mute" { mute = option[1].clone() }
+    }
+    assert offset == "2.000" && mute == "yes"
+    request.preferred = "es"
+    assert decoder_plan(request,false).audio == "english"
+    request.languages = ["en"]
+    assert decoder_plan(request,false).audio == "fallback"
+    assert start_position(73.005) == "73.005" && start_position(-1.0) == "0.000"
+}
+
+test "video and subtitle hosts have separate boundaries" {
+    assert playback_host("rr1.googlevideo.com",false)
+    assert !playback_host("rr1.googlevideo.com",true)
+    assert playback_host("youtube.com",true) && playback_host("www.youtube.com",true)
+    assert !playback_host("notyoutube.com",true) && !playback_host("youtube.com.invalid",true)
+    assert !playback_host("x..googlevideo.com",false) && !playback_host("googlevideo.com",false)
+}
+
+test "decoder budget allows temporary compositor pressure and bounds the wait" {
+    let limits = RenderBudget {}
+    assert limits.steady < limits.burst && limits.retry > 0.0
+    assert limits.retry < limits.reuse && limits.reuse < limits.deadline && limits.deadline < limits.picture
+    assert decoder_options(1440)[1][1] == "4" && decoder_options(2160)[1][1] == "6"
+}
+
+test "media addresses require HTTPS and exclude user information for video and captions" {
+    assert playback_address("https","cdn.googlevideo.com",false,false)
+    assert !playback_address("http","cdn.googlevideo.com",false,false)
+    assert !playback_address("https","cdn.googlevideo.com",true,false)
+    assert !playback_address("https","www.youtube.com",true,true)
+    assert playback_address("https","www.youtube.com",false,true)
+    let fields = SourceFields {}
+    assert fields.values.contains("has_drm") && !fields.values.contains("fragments")
+    assert !fields.values.contains("http_headers") && !fields.values.contains("url")
+}
+
+test "pool contention and picture backpressure have independent cutoffs" {
+    let b = RenderBudget {}
+    assert !frame_burst(0.0) && frame_burst(b.reuse)
+    assert frame_retry(b.reuse,false,false) == b.retry
+    assert frame_retry(b.deadline,false,false) < 0.0
+    assert frame_retry(b.deadline,true,false) == b.retry
+    assert frame_retry(b.picture,true,false) < 0.0
+    assert frame_retry(0.0,true,true) < 0.0 && frame_retry(0.0,false,true) < 0.0
+}
+
+test "frame storage admits direct rasters only within the decoder budget" {
+    assert frame_storage(true,7680,4320,0,0) == .Replace
+    assert frame_storage(true,7681,4320,7681,4320) == .Reject
+    assert frame_storage(true,7680,4321,0,0) == .Reject
+    assert frame_storage(true,3840,2160,3840,2160) == .Reuse
+}
+
+test "adaptive frame storage follows the decoded shape and retries failed allocations" {
+    assert frame_storage(false,0,0,0,0) == .Reject
+    assert frame_storage(false,1920,-1,1920,1080) == .Reject
+    assert frame_storage(false,1920,1080,0,0) == .Replace
+    assert frame_storage(false,1920,1080,1920,1080) == .Reuse
+    assert frame_storage(false,1920,1080,1920,800) == .Replace
+    assert frame_storage(false,1080,1920,1920,1080) == .Replace
+    assert frame_storage(false,4320,7680,0,0) == .Replace
+}
+
+test "completed samples can cross a compositor tick without extending allocation retries" {
+    let b = RenderBudget {}
+    assert b.deadline == 0.008
+    assert frame_retry(0.012,false,false) < 0.0
+    assert display_retry(0.012,false,false) == b.retry
+    assert display_retry(1.0/60.0,true,false) == b.retry
+    assert display_retry(b.display,false,false) < 0.0
+    assert display_retry(b.display,true,false) == b.retry
+    assert display_retry(b.picture,true,false) < 0.0
+    let tail = display_retry(b.display-0.0001,false,false)
+    assert tail > 0.0 && tail < b.retry
+    assert display_retry(0.0,false,true) < 0.0 && display_retry(0.0,true,true) < 0.0
+}
+
+test "raw extractor input only passes signed service addresses and the permitted user agent" {
+    let input = r#"{"formats":[null,{"format_id":"140","url":"https://audio.googlevideo.com/file","vcodec":"none","acodec":"mp4a","protocol":"https"},{"url":"https://r2.googlevideo.com/file?a=1%2B2&b=3","height":2160,"vcodec":"vp9","acodec":"none","protocol":"https","http_headers":{"Cookie":"secret","User-Agent":"test client"},"ua":"forged"},{"url":"https://invalid.example.org/file","height":2160,"protocol":"https","vcodec":"vp9","acodec":"none"}]}"#
+    let result = extractor_sources(std.bytes.of_str(input),true)
+    let sources = std.json.decode<PlaybackSources>(result)?
+    let track = sources.tracks.get("2160")?
+    assert track.ua == "test client" && track.video == "https://r2.googlevideo.com/file?a=1%2B2&b=3"
+    assert !result.contains("secret") && !result.contains("forged") && !result.contains("example.org")
+    assert stream_address("https://www.youtube.com/api/timedtext?v=example",true)
+    for address in ["https://u@r.googlevideo.com/a","https://r.googlevideo.com.evil.test/video",
+                    "https://r.googlevideo.com/%xx","https://r.googlevideo.com/a\nb","https://r.googlevideo.com?a=/x",
+                    "https://r.googlevideo.com:80/a","https://r.googlevideo.com/a#frag","http://r.googlevideo.com/a"] {
+        assert !stream_address(address,false)
+    }
+}

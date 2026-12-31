@@ -1,0 +1,10 @@
+namespace videos
+
+test "host methods are scoped separately from control selectors" {
+    assert host_method("window.layout") == "layoutWindow"
+    assert host_method("live.layout") == "updateDeck"
+    assert host_method("startup.browser") == "installBrowser"
+    assert host_method("browse.browser") == "showBrowser"
+    assert host_method("window.menus").is_empty()
+    assert host_method("window.terminate:").is_empty()
+}

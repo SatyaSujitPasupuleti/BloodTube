@@ -1,0 +1,48 @@
+namespace tubecore
+
+test "resolution menu caps use stream order and retain native source indices" {
+    let input = ResolutionMenu { limit: 1440, levels: [
+        Level { height: 2160, width: 3840, peak: 0.0, exact: true, title: "2160p" },
+        Level { height: 1080, width: 1920, peak: 1.0, exact: false, title: "Up to 1080p" },
+        Level { height: 720, width: 1280, peak: 1.0, exact: false, title: "Up to 720p" }
+    ] }
+    let result = resolution_menu(input)
+    assert result.selected == 2 && result.items[2].source == 1 && result.items[2].tag == 1080
+    input.limit = 0
+    assert resolution_menu(input).selected == 0
+    input.limit = 360
+    assert resolution_menu(input).selected == 0
+    input.levels = []
+    assert !resolution_menu(input).enabled && resolution_menu(input).items[0].title == "Source"
+}
+
+test "native audio remains unresolved until the player reports a track" {
+    let input = AudioMenu { tags: ["ar","en"], names: [], preferred: "es", original: "en" }
+    assert audio_menu(input,false).selected == -1
+    let direct = audio_menu(input,true)
+    assert direct.enabled && direct.language == "en" && direct.selected == 1
+    input.preferred = "ar"
+    assert audio_menu(input,true).language == "ar"
+    input.tags = ["en"]
+    assert !audio_menu(input,true).enabled
+}
+
+test "duplicate localized audio labels preserve source identity and distinct menu actions" {
+    let input = AudioMenu { tags: ["fr","fr-CA"], names: ["French","French"], preferred: "", original: "" }
+    let plan = audio_menu(input,true)
+    assert plan.selected == 0 && plan.items[0].source == -1
+    assert plan.items[2].title == "Audio · French (2)" && plan.items[2].source == 1
+}
+
+test "quality bindings retain advertised indices and give Auto an uncapped buffer policy" {
+    let plan = resolution_binding(ResolutionMenu { limit: 1080, levels: [
+        Level { height: 1080, width: 1920, peak: 3400.0, exact: false, title: "Up to 1080p", bufferSeconds: 3.0 }
+    ] },false)
+    assert plan.menu.selected == 1 && plan.menu.items[1].source == 0
+    assert plan.levels[0].bufferSeconds == 3.0 && plan.menu.items[0].source == 1
+    assert plan.levels[1].height == 0 && plan.levels[1].width == 0
+    assert plan.levels[1].peak == 0.0 && plan.levels[1].bufferSeconds == 6.0
+    let loading = player_presentation().loadingQuality
+    assert !loading.menu.enabled && loading.menu.items[0].title == "Auto"
+    assert loading.menu.items[0].source == 0 && loading.levels.len() == 1
+}

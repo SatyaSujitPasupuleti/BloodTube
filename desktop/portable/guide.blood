@@ -1,0 +1,170 @@
+namespace tubedesktop
+
+// Only one lookup is outstanding. Replacing a guide with a search can
+// abandon the remaining channels without blocking the worker queue.
+struct Guide {
+    stations: Vec<Vec<Video>> = []
+    requests: Vec<tubecore.StationPick> = []
+    next: u64 = 0
+    row: u64 = 0
+    column: u64 = 0
+}
+
+fn open_guide(mut s: State) {
+    let query = s.query.trim()
+    let topic = if query.is_empty() { "Science" } else { query }
+    let plan = tubecore.browse(tubecore.BrowseRequest {
+        current: s.progress.token, tab: 5, limit: 16, queries: [topic.clone()],
+        terms: topic.clone(), channel: "", search: ""
+    })
+    let job = plan.inputs.pop() ?? return
+    s.query = topic
+    s.collection = .Results
+    s.results = []
+    s.guide = Guide {}
+    s.progress = plan.progress
+    s.pending = .Some(move job)
+    s.busy = true
+    s.status = "Tuning channels…"
+}
+
+fn open_channel(mut s: State, row: u64) {
+    if row >= s.guide.stations.len() || s.guide.stations[row].is_empty() { return }
+    let pick = s.guide.stations[row][0].clone()
+    visit_creator(mut s,move pick)
+}
+
+fn visit_creator(mut s: State, move pick: Video) {
+    if !tubecore.channel_id(std.bytes.of_str(pick.creator)) { return }
+    s.collection = .Results
+    let plan = tubecore.browse(tubecore.BrowseRequest {
+        current: s.progress.token, tab: 4, limit: 16, queries: [],
+        channelID: pick.creator.clone(), creator: pick.author.clone(), channel: "", search: ""
+    })
+    let job = plan.inputs.pop() ?? return
+    s.status = "Loading ${pick.author}…"
+    s.progress = plan.progress
+    s.guide = Guide {}
+    s.results = []
+    s.pending = .Some(move job)
+    s.busy = true
+}
+
+fn update_guide(mut s: State, move update: tubecore.BrowseUpdate, move reply: ShelfReply) {
+    s.progress = update.progress
+    if reply.station {
+        let pick = s.guide.stations[reply.index][0].clone()
+        let rows = std.json.Value.parse(reply.uploads) ?? std.json.Value.Null
+        if rows.is_array() {
+            for index in tubecore.program_indices(rows,pick.id,pick.creator) {
+                let entry = rows.at_view(index) ?? continue
+                let row = tubecore.search_video(entry.encode()) ?? continue
+                let video = video_from_row(move row)
+                video.author = pick.author.clone()
+                video.creator = pick.creator.clone()
+                s.guide.stations[reply.index].push(move video)
+            }
+        }
+    } else {
+        for pick in update.stations {
+            s.guide.stations.push([reply.rows[pick.row].clone()])
+        }
+        s.guide.requests = update.stations
+    }
+    s.results = []
+    for group in s.guide.stations {
+        for video in group { s.results.push(video.clone()) }
+    }
+    s.busy = s.guide.next < s.guide.requests.len()
+    if s.busy {
+        let req = s.guide.requests[s.guide.next]
+        s.pending = .Some(tubecore.ShelfFetch {
+            token: req.token, index: req.index, extract: req.extract.clone(), creators: false, station: true
+        })
+        s.guide.next += 1
+    } else {
+        s.status = if s.results.is_empty() { s.progress.message.clone() } else { s.progress.terms.clone() }
+    }
+}
+
+fn guide_view(s: State) -> tubecore.GuideView {
+    let page = tubecore.GuidePage {
+        pending: s.progress.pending.clone(), topics: s.progress.topics.clone(),
+        shelves: [s.progress.terms.clone()], finished: s.progress.finished.clone(),
+        row: s.guide.row, column: s.guide.column, capacity: 3, titleSize: 20.0
+    }
+    for station in s.guide.stations {
+        let programs: Vec<tubecore.GuideProgram> = []
+        for v in station {
+            programs.push(tubecore.GuideProgram {
+                id: v.id.clone(), creator: v.creator.clone(), channel: v.author.clone(),
+                title: v.title.clone(), stats: v.stats.clone()
+            })
+        }
+        page.programs.push(move programs)
+    }
+    let ids: Vec<str> = []
+    for video in s.saved { ids.push(video.id.clone()) }
+    tubecore.guide_page(page,ids)
+}
+
+fn select_guide(mut s: State, tag: i64, delta: i64) {
+    let counts: Vec<i64> = []
+    for group in s.guide.stations { counts.push(group.len().to_i64()) }
+    match tubecore.guide_focus(s.guide.row.to_i64(),s.guide.column.to_i64(),delta,0,tag,counts) {
+        .Ignore => {}
+        .Play => play_guide(mut s)
+        .Select(row,col) => { s.guide.row = row.to_u64(); s.guide.column = col.to_u64() }
+    }
+}
+
+priv fn selected_video(s: State) -> Option<Video> {
+    if s.guide.row >= s.guide.stations.len() { return .None }
+    let station = s.guide.stations[s.guide.row]
+    if s.guide.column >= station.len() { return .None }
+    .Some(station[s.guide.column].clone())
+}
+
+fn play_guide(mut s: State) {
+    let video = selected_video(s) ?? return
+    let rows = s.guide.stations[s.guide.row].clone()
+    play_video(mut s,move video,move rows)
+}
+
+fn save_guide(mut s: State) {
+    let video = selected_video(s) ?? return
+    edit_collection(mut s,"star",move video)
+}
+
+fn draw_guide(s: State, mut v: ui.View<Msg>) {
+    let view = guide_view(s)
+    v.scroll("guide-list",ui.Box { h: .Fill, gap: 8.0 }) { mut v =>
+        if view.cells.is_empty() {
+            v.text("heading",view.heading,ui.StyleId.none())
+            v.text("help",view.help,ui.StyleId.none())
+            if view.retry { v.button("retry","Try again",.Guide) }
+        } else {
+            v.row("toolbar",ui.Box { gap: 8.0 }) { mut v =>
+                v.text("range",view.range,ui.StyleId.none())
+                for button in view.actions {
+                    if !button.enabled { continue }
+                    if button.action == "page" { v.button("page${button.tag}",button.title,.GuidePage(button.tag)) }
+                    if button.action == "save" { v.button("save",button.title,.GuideSave) }
+                }
+            }
+            for cover in view.cover { v.button("preview",cover.accessibility,.GuidePlay) }
+            for channel in view.cells {
+                if channel.action != "channel" { continue }
+                v.button("channel${channel.row}","${channel.number}   ${channel.title}",.Channel(channel.row))
+                for cell in view.cells {
+                    if cell.row != channel.row || cell.action == "channel" { continue }
+                    let label = "${view.headers[cell.column+1]}   ${cell.title}"
+                    if cell.enabled {
+                        let text = if cell.selected { "▶  $label" } else { label }
+                        v.button("pick${cell.tag}",text,.Select(cell.tag))
+                    } else { v.text("empty${cell.frame}",label,ui.StyleId.none()) }
+                }
+            }
+        }
+    }
+}

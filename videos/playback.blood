@@ -1,0 +1,254 @@
+namespace videos
+
+// Keep one fixed-size value snapshot per player. No native pointer or media
+// buffer crosses the boundary. Commands are consumed before the next tick.
+@export("bt_engine")
+priv fn engine(event: i64, direct: bool, live: bool, allowed: bool, paused: bool,
+               ended: bool, failed: bool, frames: bool, now: f64, position: f64,
+               height: i64, count: i64, picture: bool, seekable: bool, quality: i64,
+               mut state: [f64], mut commands: [u8]) -> u64 {
+    if state.len() < 8 { return 0 }
+    let kind: tubecore.EngineEvent = match event {
+        0 => .Begin
+        1 => .Pulse
+        2 => .InitialQuality
+        3 => .ChangeQuality
+        4 => .DirectFailed
+        5 => .InitialFailed
+        6 => .DirectOpened
+        7 => .ChangeAudio
+        8 => .Reset
+        _ => return 0
+    }
+    let opening: tubecore.DirectIntent = match state[5].to_i64() {
+        1 => .Initial
+        2 => .Quality
+        3 => .Audio
+        _ => .None
+    }
+    let previous = tubecore.EngineState {
+        opening
+        source: state[0].to_i64(), started: state[1] != 0.0, since: state[2],
+        offset: state[3], paused: state[4] != 0.0
+    }
+    let update = tubecore.engine_transition(previous,kind,tubecore.EngineInput {
+        sample: tubecore.PlaybackSample { direct, live, allowed, paused, ended, failed, frames, position, height }
+        now, count, picture, seekable, quality
+    })
+    if commands.len() < update.commands.len() { return 0 }
+    state[0] = update.state.source.to_f64()
+    state[1] = if update.state.started { 1.0 } else { 0.0 }
+    state[2] = update.state.since
+    state[3] = update.state.offset
+    state[4] = if update.state.paused { 1.0 } else { 0.0 }
+    state[6] = if update.saveQuality { 1.0 } else { 0.0 }
+    state[7] = if update.restoreRate { 1.0 } else { 0.0 }
+    state[5] = match update.state.opening {
+        .None => 0.0
+        .Initial => 1.0
+        .Quality => 2.0
+        .Audio => 3.0
+    }
+    let i: u64 = 0
+    for op in update.commands {
+        commands[i] = match op {
+            .Pause => 0
+            .Sync => 1
+            .ShowResolution => 2
+            .Record => 3
+            .Load => 4
+            .Exhausted => 5
+            .Advance => 6
+            .Skip => 7
+            .Interrupt => 8
+            .OpenDirect => 9
+            .Attach => 10
+            .Play => 11
+            .ShowPaused => 12
+            .Replace => 13
+            .Configure => 14
+            .SelectAuto => 15
+            .CloseDirect => 16
+            .Seek => 17
+            .ChooseAdaptiveAudio => 18
+            .RejectAudio => 19
+            .CommitAudio => 20
+            .ResumeDirect => 21
+            .OpenPaused => 22
+            .StageAudio => 23
+            .RestorePosition => 24
+            .ApplyRate => 25
+            .DiscoverAudio => 26
+            .Tuned => 27
+            .FitInline => 28
+            .Detach => 29
+            .ShowExhausted => 30
+            .Beep => 31
+            .ReleaseSources => 32
+        }
+        i += 1
+    }
+    i
+}
+
+@export("bt_open_video")
+priv fn open_video(input: [u8], flag: bool, mut output: [u8]) -> u64 {
+    let text = std.text.from_utf8_slice(input) ?? return 0
+    let request = std.json.decode<tubecore.QueueRequest>(text) ?? return 0
+    let plan = tubecore.open_session(move request)
+    tubecore.window_bindings(mut plan.window)
+    write_result(std.json.encode(plan),mut output)
+}
+
+@export("bt_bind_media")
+priv fn bind_media(input: [u8], flag: bool, mut output: [u8]) -> u64 {
+    let text = std.text.from_utf8_slice(input) ?? return 0
+    let reply = std.json.decode<tubecore.MediaReply>(text) ?? return 0
+    write_result(std.json.encode(tubecore.bind_media(reply)),mut output)
+}
+
+// Borrow a small fixed buffer on the media tick. No JSON or native objects
+// are allocated for geometry, button state or timeline updates.
+@export("bt_deck_view")
+priv fn deck_view(ready: bool, paused: bool, ended: bool, dragging: bool, length: f64, position: f64, resolution: bool,
+                  author: bool, cinema: bool, hidden: bool, live: bool, w: f64, h: f64,
+                  mut out: [f64], mut text: [u8]) -> u64 {
+    if out.len() < 12 { return 0 }
+    let view = tubecore.deck_view(tubecore.DeckState {
+        ready, paused, ended, dragging, duration: length, position, resolution, author, cinema,
+        overlay_hidden: hidden, live, width: w, height: h
+    })
+    out[0] = match view.author {
+        .Preserve => -1.0
+        .Hide => 1.0
+        .Show => 0.0
+    }
+    out[1] = if view.enabled { 1.0 } else { 0.0 }
+    out[2] = if view.playing { 1.0 } else { 0.0 }
+    out[3] = if view.seekable { 1.0 } else { 0.0 }
+    out[4] = view.maximum
+    out[5] = view.position
+    out[6] = if view.controls { 1.0 } else { 0.0 }
+    out[7] = if view.updateTimeline { 1.0 } else { 0.0 }
+    out[8] = view.detail_x
+    out[9] = view.detail_y
+    out[10] = view.detail_width
+    out[11] = view.detail_height
+    write_result(view.clock,mut text)
+}
+
+@export("bt_caption_inset")
+priv fn caption_inset(cinema: bool, hidden: bool, live: bool, faded: bool) -> f64 {
+    tubecore.caption_inset(cinema,hidden,live,faded)
+}
+
+@export("bt_window_event")
+priv fn window_event(input: [u8], flag: bool, mut output: [u8]) -> u64 {
+    let text = std.text.from_utf8_slice(input) ?? return 0
+    let request = std.json.decode<tubecore.WindowEvent>(text) ?? return 0
+    let plan = tubecore.window_event(move request)
+    tubecore.window_bindings(mut plan)
+    write_result(std.json.encode(plan),mut output)
+}
+
+@export("bt_expand_action")
+priv fn expand_action(browsing: bool, cinema: bool, fullscreen: bool) -> i64 {
+    match tubecore.expand_action(browsing,cinema,fullscreen) {
+        .Ignore => 0
+        .LeaveCinema => 1
+        .ToggleWindow => 2
+    }
+}
+
+@export("bt_decoder_slot")
+priv fn binding_slot(release: bool, active: bool, inline: bool, mini: bool) -> u64 {
+    tubecore.decoder_slot(release,active,inline,mini)
+}
+
+@export("bt_decoder_clock")
+priv fn decoder_clock(paused: bool, buffering: bool, ended: bool, drift: f64) -> i64 {
+    let plan = tubecore.decoder_clock(paused,buffering,ended,drift)
+    let rate: i64 = if plan.running { 1 } else { 0 }
+    if plan.align { rate+2 } else { rate }
+}
+
+@export("bt_player_status")
+priv fn player_status(code: i64, height: i64, mut state: [i64], mut output: [u8]) -> u64 {
+    let phase: tubecore.PlayerPhase = match code {
+        0 => .Loading
+        1 => .Direct
+        2 => .Playing
+        3 => .Paused
+        4 => .Exhausted
+        5 => .Interrupted
+        6 => .MissingPicture
+        7 => .UnsupportedPicture
+        8 => .PictureTimeout
+        _ => .Error
+    }
+    if state.len() < 2 { return 0 }
+    if phase is .Playing && height > 0 && height == state[1] { return 0 }
+    let status = tubecore.player_status(phase,height)
+    let size = write_result(status.title,mut output)
+    if size > output.len() { return 0 }
+    state[0] = if status.loading { 1 } else { 0 }
+    state[1] = status.resolution
+    size
+}
+
+@export("bt_refresh")
+priv fn refresh(browsing: bool, guide: bool, mini: bool, panel: bool, direct: bool,
+                captions: bool, adaptive: bool, mut out: [u8]) {
+    if out.len() < 5 { return }
+    let plan = tubecore.refresh_plan(browsing,guide,mini,panel,direct,captions,adaptive)
+    out[0] = if plan.panel { 1 } else { 0 }
+    out[1] = if plan.mini { 1 } else { 0 }
+    out[2] = if plan.guide { 1 } else { 0 }
+    out[3] = if plan.deck { 1 } else { 0 }
+    out[4] = if plan.pulse { 1 } else { 0 }
+}
+
+@export("bt_transport_index")
+priv fn transport_index(paused: bool, muted: bool) -> u64 {
+    let base: u64 = if muted { 2 } else { 0 }
+    if paused { base+1 } else { base }
+}
+
+@export("bt_frame_retry")
+priv fn frame_retry(elapsed: f64, display: bool, picture: bool, closed: bool) -> f64 {
+    if display { return tubecore.display_retry(elapsed,picture,closed) }
+    tubecore.frame_retry(elapsed,false,closed)
+}
+
+@export("bt_frame_burst")
+priv fn frame_burst(elapsed: f64) -> bool {
+    tubecore.frame_burst(elapsed)
+}
+
+@export("bt_frame_storage")
+priv fn frame_storage(direct: bool, w: i64, h: i64, old_w: i64, old_h: i64) -> i64 {
+    match tubecore.frame_storage(direct,w,h,old_w,old_h) {
+        .Reject => 0
+        .Reuse => 1
+        .Replace => 2
+    }
+}
+
+@export("bt_sample_play")
+priv fn sample_play(current: bool, playing: bool) -> i64 {
+    match tubecore.sample_play(current,playing) {
+        .Ignore => 0
+        .Pause => 1
+        .Resume => 2
+    }
+}
+
+@export("bt_sample_resize")
+priv fn sample_resize(current: bool, width: i64, height: i64) -> bool {
+    tubecore.sample_resize(current,width,height)
+}
+
+@export("bt_sample_skip")
+priv fn sample_skip(current: bool, position: f64, offset: f64, duration: f64) -> f64 {
+    tubecore.sample_skip(current,position,offset,duration) ?? -1.0
+}

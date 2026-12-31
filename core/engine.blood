@@ -1,0 +1,222 @@
+namespace tubecore
+
+@derive(Copy)
+pub enum DirectIntent { None, Initial, Quality, Audio }
+
+// A source is an index into immutable media handles owned by the host.
+// The monotonic clock starts again on each attempt, never on a paused tick.
+@derive(Copy)
+pub struct EngineState {
+    pub source: i64 = -1
+    pub opening: DirectIntent = .None
+    pub started: bool = false
+    pub since: f64 = 0.0
+    pub offset: f64 = 0.0
+    pub paused: bool = false
+}
+
+pub enum EngineEvent { Begin, Pulse, InitialQuality, ChangeQuality, DirectFailed, InitialFailed, DirectOpened, ChangeAudio, Reset }
+
+@derive(Copy)
+pub struct EngineInput {
+    pub sample: PlaybackSample
+    pub now: f64
+    pub count: i64
+    pub picture: bool = false
+    pub seekable: bool = false
+    pub quality: i64 = 0
+}
+
+// Commands are ordered. The host can synchronously report an open result
+// only after committing the returned state.
+pub enum EngineCommand {
+    Pause, Sync, ShowResolution, Record, Load, Exhausted, Advance, Skip, Interrupt,
+    OpenDirect, Attach, Play, ShowPaused, Replace, Configure, SelectAuto, CloseDirect, Seek, ChooseAdaptiveAudio, RejectAudio, CommitAudio, ResumeDirect, OpenPaused, StageAudio,
+    RestorePosition, ApplyRate, DiscoverAudio, Tuned, FitInline, Detach, ShowExhausted, Beep, ReleaseSources
+}
+
+pub struct EngineUpdate {
+    pub saveQuality: bool = false
+    pub restoreRate: bool = false
+    pub state: EngineState
+    pub commands: Vec<EngineCommand> = []
+}
+
+priv fn attempt_source(previous: EngineState, input: EngineInput) -> EngineUpdate {
+    let next = previous.source+1
+    match candidate(next,input.count,input.sample.live) {
+        .SkipStationItem => EngineUpdate { state: previous, commands: [.Skip] }
+        .Exhausted => EngineUpdate { state: previous, commands: [.Detach,.Exhausted,.ShowExhausted] }
+        .Open => EngineUpdate { state: EngineState { source: next, since: input.now }, commands: [.Load] }
+    }
+}
+
+priv fn adaptive(previous: EngineState, input: EngineInput, fallback: bool) -> EngineUpdate {
+    let state = EngineState {
+        source: previous.source, since: input.now
+        offset: if fallback { previous.offset } else { input.sample.position }
+        paused: if fallback { previous.paused } else { input.sample.paused }
+    }
+    let update = EngineUpdate { state }
+    if fallback { update.commands.push(.SelectAuto) }
+    update.commands.push(.CloseDirect)
+    update.commands.push(.Attach)
+    if state.offset > 0.0 { update.commands.push(.Seek) }
+    if !state.paused && input.sample.allowed { update.commands.push(.Play) }
+    update
+}
+
+// Open a replacement paused. Until the host confirms success the running
+// decoder still owns the old offset, timeout and audio selection.
+priv fn open_direct(previous: EngineState, input: EngineInput, intent: DirectIntent) -> EngineUpdate {
+    let state = previous
+    state.opening = intent
+    let paused = input.sample.paused && (input.sample.direct || previous.started)
+    let update = EngineUpdate { state }
+    if intent is .Audio { update.commands.push(.StageAudio) }
+    update.commands.push(if paused { .OpenPaused } else { .OpenDirect })
+    update
+}
+
+priv fn select_source(previous: EngineState, input: EngineInput, manual: bool, failed: bool) -> EngineUpdate {
+    let sample = input.sample
+    let update = EngineUpdate { state: previous }
+    match stream_change(input.quality,input.picture,sample.direct,manual,input.seekable,failed) {
+        .Direct => return open_direct(previous,input,if manual { .Quality } else { .Initial })
+        .ResumeAdaptive => return adaptive(previous,input,false)
+        .ReplaceItem => {
+            update.restoreRate = sample.allowed && !sample.paused
+            update.commands = [.Replace,.RestorePosition,.ApplyRate,.DiscoverAudio]
+        }
+        .ConfigureItem => {
+            if manual { update.commands = [.Configure,.DiscoverAudio] }
+            else {
+                update.commands.push(.Attach)
+                update.commands.push(if sample.allowed { .Play } else { .ShowPaused })
+            }
+        }
+    }
+    update
+}
+
+priv fn engine_pulse(previous: EngineState, input: EngineInput) -> EngineUpdate {
+    let sample = input.sample
+    sample.elapsed = input.now-previous.since
+    sample.started = previous.started
+    let action = playback_tick(sample)
+    let update = EngineUpdate { state: previous }
+    if action is .Advance { update.commands.push(.Advance); return update }
+    if sample.direct {
+        if !sample.allowed && !sample.paused { update.commands.push(.Pause) }
+        update.commands.push(.Sync)
+    }
+    match action {
+        .Wait | .Advance => {}
+        .Hold => { update.state.since = input.now }
+        .Pause => { update.commands.push(.Pause); update.state.since = input.now }
+        .Retry => return attempt_source(previous,input)
+        .Skip => update.commands.push(.Skip)
+        .Interrupted => {
+            update.commands.push(.Interrupt)
+            update.commands.push(.Detach)
+        }
+        .Ready => {
+            if !previous.started {
+                update.commands.push(.Tuned)
+                update.commands.push(.FitInline)
+                update.commands.push(.Record)
+            }
+            update.state.started = true
+            update.commands.push(.ShowResolution)
+        }
+        .Fallback => {
+            let resume = adaptive(previous,input,true)
+            update.state = resume.state
+            for op in resume.commands { update.commands.push(op.clone()) }
+        }
+    }
+    update
+}
+
+pub fn engine_transition(previous: EngineState, event: EngineEvent, input: EngineInput) -> EngineUpdate {
+    // Replacement and teardown can synchronously trigger callbacks from
+    // the outgoing player. Ignore them until a source has been admitted.
+    if previous.source < 0 && !(event is .Begin) && !(event is .Reset) {
+        return EngineUpdate { state: previous }
+    }
+    match event {
+        .Reset => EngineUpdate { state: EngineState {}, commands: [.ReleaseSources] }
+        .Begin => attempt_source(EngineState {},input)
+        .Pulse => engine_pulse(previous,input)
+        .InitialQuality => select_source(previous,input,false,false)
+        .ChangeQuality => {
+            let change = select_source(previous,input,true,false)
+            change.saveQuality = true
+            change
+        }
+        .ChangeAudio => {
+            if !input.sample.direct { return EngineUpdate { state: previous, commands: [.ChooseAdaptiveAudio] } }
+            if input.picture { return EngineUpdate { state: previous, commands: [.RejectAudio,.Beep] } }
+            open_direct(previous,input,.Audio)
+        }
+        .DirectFailed | .InitialFailed => {
+            let state = previous
+            state.opening = .None
+            if previous.opening is .Audio { return EngineUpdate { state, commands: [.RejectAudio,.Beep] } }
+            let initial = event is .InitialFailed || previous.opening is .Initial
+            select_source(state,input,!initial,true)
+        }
+        .DirectOpened => {
+            let update = EngineUpdate { state: EngineState {
+                source: previous.source, since: input.now, offset: input.sample.position, paused: input.sample.paused
+            } }
+            if previous.opening is .Audio { update.commands.push(.CommitAudio) }
+            if !input.sample.paused && input.sample.allowed { update.commands.push(.ResumeDirect) }
+            update
+        }
+    }
+}
+
+// Keep the presentation clock aligned with the decoder across seeks and
+// stalls. Small differences are normal between two independent clock reads.
+pub struct ClockUpdate {
+    pub running: bool
+    pub align: bool
+}
+
+pub fn decoder_clock(paused: bool, buffering: bool, ended: bool, drift: f64) -> ClockUpdate {
+    ClockUpdate {
+        running: !paused && !buffering && !ended
+        align: drift > 0.15 || drift < -0.15
+    }
+}
+
+// These four short sequences are built once with the player presentation.
+// A replacement is bound only after its decoder opened successfully. Keep
+// the old player until then, and commit audio before showing its checkmark.
+pub fn decoder_binding(direct: bool, mini: bool) -> Vec<str> {
+    if !direct {
+        let actions: Vec<str> = ["attach"]
+        if mini { actions.push("miniLayer") }
+        actions.push("tracks")
+        return actions
+    }
+    let actions: Vec<str> = ["closeDirect","detach","install","direct","surface"]
+    if mini { actions.push("miniSurface") }
+    actions.push("layout")
+    actions.push("transport")
+    actions.push("commit")
+    actions.push("audio")
+    actions.push("status")
+    actions
+}
+
+// A direct surface can still belong to the floating host when a new item
+// arrives. Return it before restoring the adaptive control set.
+pub fn decoder_release(active: bool, inline: bool) -> Vec<str> {
+    if !active { return [] }
+    let actions: Vec<str> = ["shutdown"]
+    if !inline { actions.push("inlineSurface") }
+    actions.push("adaptive")
+    actions
+}

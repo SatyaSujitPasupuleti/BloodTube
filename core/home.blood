@@ -1,0 +1,59 @@
+namespace tubecore
+
+// The first-run sheet and subsequent edits use the same native controls.
+// A dismissed edit keeps the existing page. A first-run dismissal installs
+// defaults so the user can browse immediately.
+@derive(std.Json)
+pub struct HomeIntent {
+    pub event: str
+    pub stored: Vec<str> = []
+    pub selected: Vec<str> = []
+    pub text: str = ""
+    pub sheet: bool = false
+}
+
+@derive(std.Json)
+pub struct HomePlan {
+    pub commands: Vec<str> = []
+    pub panel: Vec<TopicPanel> = []
+    pub selection: Vec<FeedSelection> = []
+}
+
+priv fn load_home(mut plan: HomePlan, move selection: FeedSelection) {
+    plan.selection.push(move selection)
+    plan.commands.push("clearHistory")
+    plan.commands.push("install")
+    plan.commands.push("load")
+}
+
+pub fn home_event(move input: HomeIntent) -> HomePlan {
+    let plan = HomePlan {}
+    let editing = !input.stored.is_empty()
+    match input.event {
+        "launch" | "edit" => {
+            if input.event == "launch" {
+                if editing { load_home(mut plan,feeds(input.stored,"",false)) }
+                plan.commands.push("present")
+            }
+            if !input.sheet && (input.event == "edit" || !editing) {
+                plan.panel.push(topic_panel(input.stored,editing))
+                plan.commands.push("sheet")
+            }
+        }
+        "apply" => load_home(mut plan,feeds(input.selected,"",false))
+        "finish" | "cancel" => {
+            if !input.sheet { return plan }
+            let result = finish_feeds(FeedEdit {
+                mode: "topics", stored: input.stored, selected: input.selected, text: input.text, editing
+            },input.event == "finish")
+            if !result.close { plan.commands.push("validate"); return plan }
+            plan.commands.push("dismiss")
+            if result.save {
+                plan.commands.push("save")
+                load_home(mut plan,feeds(result.names,"",false))
+            }
+        }
+        _ => {}
+    }
+    plan
+}

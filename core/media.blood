@@ -1,0 +1,202 @@
+namespace tubecore
+
+// URL tokens are local to one response. Zero means missing or rejected.
+@derive(std.Json)
+pub struct Format {
+    pub url: u64 = 0
+    pub manifest: u64 = 0
+    pub height: i64 = 0
+    pub rate: f64 = 0.0
+    pub audio: str = ""
+    pub video: str = ""
+    pub ext: str = ""
+    pub code: str = ""
+    pub language: str = ""
+    pub preference: i64 = 0
+    pub direct: bool = false
+}
+
+@derive(std.Json)
+pub struct Dub {
+    pub language: str
+    pub url: u64
+    pub preference: i64
+}
+
+@derive(std.Json)
+pub struct Track {
+    pub height: i64
+    pub url: u64
+    pub index: u64
+    pub cache: str
+    pub back_cache: str
+}
+
+@derive(std.Json)
+pub struct Level {
+    pub height: i64
+    pub exact: bool
+    pub bufferSeconds: f64 = 6.0
+    pub peak: f64
+    pub title: str
+    pub width: i64
+}
+
+@derive(std.Json)
+pub struct Stream {
+    pub url: u64
+    pub levels: Vec<Level>
+}
+
+@derive(std.Json)
+pub struct Media {
+    pub streams: Vec<Stream> = []
+    pub audio: u64 = 0
+    pub tracks: Vec<Track> = []
+    pub dubs: Vec<Dub> = []
+    pub original: str = ""
+}
+
+priv fn standard_audio(code: str) -> bool {
+    code.starts_with("140") && !code.contains("drc")
+}
+
+priv fn select_dub(mut dubs: Vec<Dub>, f: Format) {
+    if f.language.is_empty() { return }
+    let i: u64 = 0
+    while i < dubs.len() {
+        if dubs[i].language == f.language {
+            if standard_audio(f.code) {
+                dubs[i].url = f.url
+                dubs[i].preference = f.preference
+            }
+            return
+        }
+        i += 1
+    }
+    dubs.push(Dub { language: f.language.clone(), url: f.url, preference: f.preference })
+}
+
+priv fn select_video(mut tracks: Vec<Track>, f: Format, index: u64) {
+    let i: u64 = 0
+    while i < tracks.len() {
+        if tracks[i].height == f.height {
+            tracks[i].url = f.url
+            tracks[i].index = index
+            return
+        }
+        i += 1
+    }
+    // Leave room for decoded frames. 1440p needs less compressed data
+    // for the same playback interval. Preserve the larger buffer for 4K.
+    let large = f.height > 1440
+    tracks.push(Track {
+        height: f.height, url: f.url, index,
+        cache: if large { "32MiB" } else { "12MiB" },
+        back_cache: if large { "4MiB" } else { "2MiB" }
+    })
+}
+
+priv fn levels(formats: [Format], url: u64, tracks: [Track]) -> Vec<Level> {
+    let heights: Vec<i64> = []
+    for f in formats {
+        if f.manifest == url && f.video != "none" && f.height > 0 && !heights.contains(f.height) {
+            heights.push(f.height)
+        }
+    }
+    for track in tracks {
+        if (track.height == 1440 || track.height == 2160) && !heights.contains(track.height) {
+            heights.push(track.height)
+        }
+    }
+    heights.sort()
+    let result: Vec<Level> = []
+    while !heights.is_empty() {
+        let height = heights.pop() ?? break
+        let exact = false
+        for track in tracks {
+            if height >= 1440 && track.height == height { exact = true }
+        }
+        let rate = 0.0
+        for f in formats {
+            if f.manifest == url && f.height == height && f.rate > rate { rate = f.rate }
+        }
+        let title = if exact { "${height}p" } else { "Up to ${height}p" }
+        // Limit queued low-resolution segments while adaptive HD ramps up.
+        let bufferSeconds = if !exact && height >= 1080 { 3.0 } else { 6.0 }
+        result.push(Level { height, exact, bufferSeconds, peak: rate*1070.0, title, width: (height*16+8)/9 })
+    }
+    result
+}
+
+// Resolve each format once. HLS audio can live on a separate row sharing
+// the same master. For equal ranks the last usable candidate wins.
+pub fn media(formats: [Format], direct_available: bool) -> Media {
+    let result = Media {}
+    let masters = Set.new<u64>()
+    let index: u64 = 0
+    for f in formats {
+        if f.manifest != 0 && f.audio != "none" { let _ = masters.insert(f.manifest) }
+        if f.direct && f.url != 0 {
+            let aac = f.video == "none" && f.audio.starts_with("mp4a")
+            if f.code == "140" || (aac && result.audio == 0) { result.audio = f.url }
+            if aac { select_dub(mut result.dubs, f) }
+            if f.height >= 1440 && f.audio == "none" && f.video.starts_with("vp9") {
+                select_video(mut result.tracks, f, index)
+            }
+        }
+        index += 1
+    }
+    if result.audio == 0 || !direct_available { result.tracks.clear() }
+    for dub in result.dubs {
+        if dub.preference >= 10 { result.original = dub.language.clone(); break }
+    }
+    let ranks = Map.new<i64,u64>()
+    let keys: Vec<i64> = []
+    for f in formats {
+        let master = masters.contains(f.manifest)
+        let combined = f.ext == "mp4" && f.video.starts_with("avc") && f.audio.starts_with("mp4a")
+        let url = if master { f.manifest } else { f.url }
+        let rank = score(f.height, if master { 2 } else { 1 }, master || combined)
+        if rank > 0 && url > 0 {
+            if !ranks.contains(rank) { keys.push(rank) }
+            ranks.insert(rank,url)
+        }
+    }
+    keys.sort()
+    let seen = Set.new<u64>()
+    while !keys.is_empty() {
+        let key = keys.pop() ?? break
+        let url = ranks.get(key) ?? continue
+        if !seen.insert(url) { continue }
+        result.streams.push(Stream { url, levels: levels(formats,url,result.tracks) })
+    }
+    result
+}
+
+// Prefer the original soundtrack over the language reported for the video.
+pub fn media_response(input: [u8], direct: bool) -> Media {
+    let root = std.json.Value.parse_bytes(input) ?? return Media {}
+    let rows = root.get_view("formats") ?? return Media {}
+    resolve_media(format_rows(rows),direct,field(root,"language"))
+}
+
+priv fn resolve_media(formats: [Format], direct: bool, language: str) -> Media {
+    let result = media(formats,direct)
+    if result.original.is_empty() { result.original = language.clone() }
+    result
+}
+
+// Shared libmpv policy. Buffer a short burst of decode jitter, keep the last
+// frame on completion and start paused until the controller allows playback.
+pub fn decoder_options(height: i64) -> Vec<Vec<str>> {
+    // Keep the deeper decode queue for UHD. Four samples still cover two
+    // display intervals plus a pair of frames in flight on smaller sources.
+    let samples = if height > 1440 { "6" } else { "4" }
+    [
+        ["vd-queue-enable","yes"], ["vd-queue-max-samples",samples], ["vd-queue-max-bytes","72MiB"],
+        ["config","no"], ["load-scripts","no"], ["ytdl","no"], ["terminal","no"],
+        ["vo","libmpv"], ["sws-fast","yes"], ["sws-allow-zimg","no"], ["pause","yes"],
+        ["keep-open","yes"], ["osd-level","0"], ["cache","yes"]
+    ]
+}

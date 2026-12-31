@@ -1,0 +1,375 @@
+namespace tubecore
+
+// The host retains opaque video arrays by query. Blood owns cache order,
+// switching, retry state and the actions that can start a new stream.
+@derive(std.Json)
+pub struct TelevisionInput {
+    pub event: str
+    pub channels: Vec<str>
+    pub topic: u64 = 0
+    pub active: bool = false
+    pub picture: bool = false
+    pub preserve: str = ""
+    pub configured: bool = true
+    pub sheet: bool = false
+    pub token: i64 = 0
+    pub current: i64 = 0
+    pub cache: Vec<str> = []
+    pub count: i64 = 0
+    pub slot: i64 = 0
+    pub failed: bool = false
+    pub failures: i64 = 0
+}
+
+@derive(std.Json)
+pub struct TelevisionUpdate {
+    pub action: str = "ignore"
+    pub resume: Vec<f64> = []
+    pub choices: Vec<Command> = []
+    pub add: str = "＋ Add Feed…"
+    pub name: str = ""
+    pub heading: str = ""
+    pub number: u64 = 0
+    pub target: u64 = 0
+    pub resetPlayer: bool = false
+    pub banner: str = ""
+    pub query: str = ""
+    pub extract: ExtractRequest = ExtractRequest {}
+    pub section: i64 = 7
+    pub prompt: bool = false
+    pub cache: Vec<str> = []
+    pub evict: str = ""
+    pub program: str = "Finding a signal…"
+    pub title: str = "Tuning…"
+    pub slot: i64 = 0
+    pub failures: i64 = 0
+}
+
+priv fn lost_signal() -> TelevisionUpdate {
+    let error = "No signal. Select another channel or reselect to retry."
+    TelevisionUpdate { action: "lost", program: error.clone(), title: error }
+}
+
+pub fn television(event: TelevisionInput) -> TelevisionUpdate {
+    let result = TelevisionUpdate { cache: event.cache.clone() }
+    if event.event == "menu" {
+        let i: u64 = 0
+        for name in event.channels {
+            let title = tuner(name,i).label
+            let checked = i == event.topic
+            result.choices.push(Command { action: "tune", title, tag: i.to_i64(), selected: checked })
+            i += 1
+        }
+        result.choices.push(Command { action: "separator", title: "" })
+        result.choices.push(Command { action: "add", title: result.add.clone() })
+        return result
+    }
+    if event.topic >= event.channels.len() { return result }
+    result.name = event.channels[event.topic].clone()
+    result.heading = "ON AIR   /   ${result.name}"
+    result.number = event.topic+1
+    result.target = event.topic
+    let station = tuner(result.name,event.topic)
+    result.banner = station.banner.clone()
+    result.query = station.query.clone()
+    if event.event == "tune" {
+        let same = !event.preserve.is_empty() && event.preserve == result.name
+        match change_station(event.active,same,event.picture) {
+            .Keep => { result.action = "keep"; return result }
+            .Defer => { result.action = "defer"; return result }
+            .Start => {}
+        }
+        result.resetPlayer = true
+        result.prompt = !event.configured && !event.sheet
+        result.action = "fetch"
+        for query in event.cache {
+            if query == station.query { result.action = "reuse"; return result }
+        }
+        result.extract = media_request(station.input,true)
+    } else if event.event == "resolved" {
+        match tuned(event.active,event.token,event.current,event.count.to_u64(),event.cache.len()) {
+            .Stale => return result
+            .NoSignal => return lost_signal()
+            .Evict => {
+                result.evict = event.cache[0].clone()
+                result.cache = []
+                for query in event.cache {
+                    if query != result.evict { result.cache.push(query.clone()) }
+                }
+            }
+            .Cache => {}
+        }
+        result.cache.push(station.query.clone())
+        result.action = "cache"
+    } else if event.event == "play" {
+        match station_step(event.active,event.failures,event.failed,event.slot,event.count) {
+            .Ignore => return result
+            .Lost => return lost_signal()
+            .Play(index,failures,shuffle) => {
+                result.action = if shuffle { "shuffle" } else { "play" }
+                result.slot = index
+                result.failures = failures
+            }
+        }
+    }
+    result
+}
+
+// This snapshot survives a stop so reopening Live returns to the same station.
+// Only the native video arrays are kept outside it.
+@derive(std.Json)
+pub struct StationState {
+    pub pendingRequest: i64 = -1
+    pub channels: Vec<str> = []
+    pub cache: Vec<str> = []
+    pub topic: u64 = 0
+    pub slot: i64 = 0
+    pub failures: i64 = 0
+    pub active: bool = false
+}
+
+@derive(std.Json)
+pub struct StationEvent {
+    pub seed: u64 = 1
+    pub currentVideoID: str = ""
+    pub saved: Vec<str> = []
+    pub panelActive: bool = true
+    pub closed: bool = false
+    pub state: StationState
+    pub event: str
+    pub feeds: Vec<str> = []
+    pub mode: str = ""
+    pub selected: Vec<str> = []
+    pub text: str = ""
+    pub accepted: bool = false
+    pub width: f64 = 0.0
+    pub height: f64 = 0.0
+    pub channel: i64 = -1
+    pub delta: i64 = 0
+    pub currentItem: bool = false
+    pub direct: bool = false
+    pub slot: i64 = 0
+    pub failed: bool = false
+    pub count: i64 = 0
+    pub token: i64 = 0
+    pub current: i64 = 0
+    pub picture: bool = false
+    pub preserve: str = ""
+    pub configured: bool = true
+    pub sheet: bool = false
+}
+
+// Station presentation belongs to one playback request. Never add receiver
+// state to the video object shared with history, favorites and search.
+@derive(std.Json)
+pub struct StationProgram {
+    pub slot: i64 = -1
+    pub heading: str = ""
+    pub banner: str = ""
+}
+
+@derive(std.Json)
+pub struct StationTransition {
+    pub avoidFirst: str = ""
+    pub order: Vec<u64> = []
+    pub dialogs: Vec<FeedDialog> = []
+    pub playback: StationProgram = StationProgram {}
+    pub commands: Vec<str> = []
+    pub state: StationState
+    pub plan: TelevisionUpdate
+    pub request: i64
+}
+
+priv fn reduce_station(move e: StationEvent) -> StationTransition {
+    let state = e.state
+    let request = e.current
+    if e.event == "install" || e.event == "end" || e.event == "opened" {
+        if e.event == "install" {
+            if !e.saved.is_empty() { state.channels = e.saved }
+            else if state.channels.is_empty() { state.channels = e.feeds }
+        }
+        if e.event == "end" && state.active { request += 1 }
+        state.active = e.event == "opened"
+        return StationTransition { state, plan: TelevisionUpdate {}, request }
+    }
+    if e.event == "tune" && !e.feeds.is_empty() { state.channels = e.feeds }
+    let topic = state.topic
+    if e.event == "step" {
+        let target = channel(topic.to_i64(),e.delta,state.channels.len().to_i64())
+        if target >= 0 { topic = target.to_u64() }
+    } else if e.event == "tune" && e.channel >= 0 { topic = e.channel.to_u64() }
+    let advance = e.event == "advance" || (e.event == "ended" && e.currentItem && !e.direct)
+    let event = if e.event == "step" { "tune" } else if advance { "play" } else { e.event.clone() }
+    let plan = television(TelevisionInput {
+        event, topic, channels: state.channels.clone(), active: state.active, cache: state.cache.clone(),
+        slot: if advance { state.slot + 1 } else { e.slot },
+        failures: state.failures, failed: e.failed, count: e.count, token: e.token, current: request,
+        preserve: e.preserve, picture: e.picture && e.panelActive, configured: e.configured, sheet: e.sheet
+    })
+    if plan.resetPlayer {
+        // Replacing an active session invalidates its outstanding request before
+        // allocating the new request, just like an explicit end followed by tune.
+        if state.active { request += 1 }
+        request += 1
+        state.active = true
+        state.topic = topic
+        state.slot = 0
+        state.failures = 0
+    } else if plan.action == "keep" {
+        state.topic = topic
+    } else if plan.action == "play" || plan.action == "shuffle" {
+        state.slot = plan.slot
+        state.failures = plan.failures
+    }
+    state.cache = plan.cache.clone()
+    StationTransition { state, plan, request }
+}
+
+// Commands are ordered. The host binds the new snapshot only after the old
+// player has closed, since closing can synchronously deliver an end event.
+pub fn station_transition(move e: StationEvent) -> StationTransition {
+    if e.event == "resume" {
+        let frame: Vec<f64> = [e.width/2.0-80.0,e.height/2.0-20.0,160.0,40.0]
+        let plan = TelevisionUpdate { resume: frame, target: e.state.topic }
+        return StationTransition { state: e.state, plan, request: e.current }
+    }
+    let edit = e.event == "feeds"
+    if edit {
+        let result = finish_feeds(FeedEdit {
+            mode: e.mode.clone(), stored: e.state.channels.clone(), selected: e.selected.clone(),
+            text: e.text.clone(), editing: true
+        },e.accepted)
+        if !result.save {
+            return StationTransition { state: e.state, plan: TelevisionUpdate {}, request: e.current }
+        }
+        if e.state.topic < e.state.channels.len() { e.preserve = e.state.channels[e.state.topic].clone() }
+        e.event = "tune"
+        e.feeds = result.names
+        e.channel = result.slot.to_i64()
+        e.configured = true
+    }
+    let ending = e.event == "end"
+    let update = reduce_station(move e)
+    let commands: Vec<str> = []
+    if edit { commands.push("save") }
+    if update.plan.resetPlayer { commands.push("stop") }
+    commands.push("bind")
+    if ending { commands.push("hide") }
+    match update.plan.action {
+        "defer" => commands.push("defer")
+        "keep" => commands.push("dial")
+        "fetch" | "reuse" => {
+            commands.push("dial")
+            commands.push("show")
+            if update.plan.prompt { commands.push("prompt") }
+            if update.plan.action == "fetch" { commands.push("fetch") }
+            else { commands.push("reuse"); commands.push("play") }
+        }
+        "cache" => { commands.push("cache"); commands.push("play") }
+        "shuffle" => { commands.push("shuffle"); commands.push("play") }
+        "play" => commands.push("play")
+        "lost" => commands.push("lost")
+        _ => {}
+    }
+    update.commands = commands
+    update
+}
+
+// Expand the receiver's domain events into ordered host operations. A tune
+// clears the old deck before presenting the new station. Signal loss retains
+// the selected channel and its dial while dropping the failed media.
+pub fn station_session(move e: StationEvent) -> StationTransition {
+    // Window teardown still needs the end command to invalidate the tuner.
+    // A sheet completion or extractor callback must not restart a closed host.
+    if e.closed && e.event != "end" {
+        return StationTransition { state: e.state, plan: TelevisionUpdate {}, request: e.current }
+    }
+    // Filtering and shuffling are synchronous. Authorize that
+    // work only for the outstanding query, then consume its result once.
+    if e.event == "received" || e.event == "resolved" {
+        if !e.state.active || e.token < 0 || e.token != e.current || e.token != e.state.pendingRequest {
+            return StationTransition { state: e.state, plan: TelevisionUpdate {}, request: e.current }
+        }
+        if e.event == "received" {
+            return StationTransition { state: e.state, plan: TelevisionUpdate {}, request: e.current, commands: ["rotate"] }
+        }
+        e.state.pendingRequest = -1
+    }
+    if e.event == "addFeed" || e.event == "editFeeds" {
+        let update = StationTransition { state: e.state, plan: TelevisionUpdate {}, request: e.current }
+        if !e.sheet {
+            let mode = if e.event == "addFeed" { "add" } else { "edit" }
+            update.dialogs.push(feed_dialog(mode,update.state.channels))
+            update.commands.push("prompt")
+        }
+        return update
+    }
+    let playing = e.currentVideoID.clone()
+    let update = station_transition(move e)
+    if !update.state.active || update.plan.resetPlayer || update.plan.action == "lost" {
+        update.state.pendingRequest = -1
+    }
+    if update.plan.action == "fetch" { update.state.pendingRequest = update.request }
+    // Only a wrap continues the current lineup. Switching stations starts
+    // a fresh rotation even when the next lineup is already cached.
+    if update.plan.action == "shuffle" { update.avoidFirst = playing }
+    let actions: Vec<str> = []
+    for command in update.commands {
+        match command {
+            "prompt" => {
+                update.dialogs.push(feed_dialog("first",update.state.channels))
+                actions.push("prompt")
+            }
+            "play" => {
+                update.playback = StationProgram {
+                    slot: update.state.slot, heading: update.plan.heading.clone(), banner: update.plan.banner.clone()
+                }
+                actions.push("play")
+            }
+            "show" => {
+                actions.push("resetPlayback")
+                actions.push("clearRows")
+                actions.push("dropDeck")
+                actions.push("clearError")
+                actions.push("select")
+                actions.push("tuning")
+                actions.push("announce")
+                actions.push("program")
+                actions.push("headline")
+                actions.push("loading")
+                actions.push("present")
+                actions.push("layout")
+            }
+            "lost" => {
+                actions.push("flush")
+                actions.push("detach")
+                actions.push("dropDeck")
+                actions.push("error")
+                actions.push("program")
+                actions.push("headline")
+                actions.push("lost")
+            }
+            "hide" => {
+                actions.push("leaveStation")
+                actions.push("browseLabel")
+                actions.push("clearBanner")
+            }
+            _ => actions.push(command.clone())
+        }
+    }
+    update.commands = actions
+    update
+}
+
+// Commit the permutation to the request that authorized it. The normal
+// completion path performs the generation check and consumes the token.
+pub fn resolve_rotation(move update: StationTransition, move order: Vec<u64>) -> StationTransition {
+    if !update.commands.contains("rotate") { return update }
+    let request = update.request
+    let result = station_session(StationEvent {
+        state: update.state, event: "resolved", current: request, token: request,
+        count: order.len().to_i64()
+    })
+    if result.commands.contains("cache") { result.order = order }
+    result
+}

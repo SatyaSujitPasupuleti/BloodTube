@@ -1,0 +1,161 @@
+namespace tubecore
+
+// Font weights follow the drawing commands (0 regular, 1 medium, 2 semibold, 3 bold).
+// Labels may use an explicit logical rectangle or a slot in the responsive
+// layout. Colors are the same tokens consumed by the chrome renderer.
+@derive(std.Json)
+pub struct LabelSpec {
+    pub font: str = ""
+    pub pointSize: f64
+    pub lines: u64 = 0
+    pub tracking: f64 = 0.0
+    pub uppercase: bool = false
+    pub role: str = ""
+    pub frame: Vec<u64> = []
+    pub slot: u64 = 0
+    pub text: str
+    pub weight: u64 = 0
+    pub color: i64 = 0
+    pub alignment: str = "leading"
+    pub hint: str = ""
+}
+
+@derive(std.Json)
+pub struct ButtonSpec {
+    pub kind: str = "link"
+    pub selected: bool = false
+    pub styleRole: i64 = 0
+    pub event: str = ""
+    pub primary: bool = false
+    pub toggle: bool = false
+    pub weight: u64 = 2
+    pub tooltip: str = ""
+    pub captionKey: str = ""
+    pub stateKey: str = ""
+    pub action: str
+    pub title: str
+    pub hint: str = ""
+    pub frame: Vec<u64> = []
+    pub slot: u64 = 0
+    pub tag: i64 = 0
+    pub enabled: bool = true
+    pub shortcut: str = ""
+    pub size: u64 = 14
+}
+
+pub fn tile_links(creator: bool) -> Vec<ButtonSpec> {
+    let links: Vec<ButtonSpec> = []
+    if !creator {
+        links.push(ButtonSpec { action: "author", event: "author", captionKey: "author", title: "View channel", hint: "View channel", slot: 0, tag: 1 })
+        links.push(ButtonSpec { action: "favorite", event: "favorite", stateKey: "favorite", title: "Favorite", hint: "Add or remove from Favorites", slot: 1, tag: 2 })
+    }
+    links.push(ButtonSpec { action: "channel", event: "author", title: "View channel", hint: "View channel", slot: 2, tag: 3 })
+    links
+}
+
+pub fn topic_labels() -> Vec<LabelSpec> {
+    [
+        LabelSpec { text: "What interests you?", frame: [30,22,510,36], pointSize: 24.0, weight: 2 },
+        LabelSpec { text: "Choose up to six topics for Featured.", frame: [30,62,510,25], pointSize: 14.0, color: 0x43556c },
+        LabelSpec { role: "status", text: "", frame: [369,29,201,24], pointSize: 14.0, weight: 2, alignment: "trailing" },
+        LabelSpec { text: "Your own topics", frame: [30,285,500,22], pointSize: 14.0 },
+        LabelSpec { text: "Separate topics with commas. YouTube receives your topics as searches.",
+                    frame: [30,347,540,22], pointSize: 12.0, color: -9 }
+    ]
+}
+
+pub fn topic_actions(editing: bool) -> Vec<ButtonSpec> {
+    [
+        ButtonSpec { kind: "push", action: "dismiss", event: "cancel", title: if editing { "Cancel" } else { "Use defaults" },
+                     tag: 1, frame: [24,393,134,36], shortcut: "escape" },
+        ButtonSpec { kind: "push", action: "commit", event: "finish", title: if editing { "Update Featured" } else { "Show Videos" },
+                     frame: [414,393,160,36], shortcut: "return" }
+    ]
+}
+
+// A field's action is also the binding used by the layout and state updates.
+// Platform adapters supply the actual controls, selectors and native fonts.
+@derive(std.Json)
+pub struct WindowBehavior {
+    pub wholeSearch: bool = true
+    pub largeSearch: bool = true
+    pub seekMin: f64 = 0.0
+    pub seekMax: f64 = 1.0
+    pub continuousSeek: bool = false
+    pub clockWeight: u64 = 1
+    pub centerClock: bool = true
+}
+
+@derive(std.Json)
+pub struct WindowField {
+    pub event: str = ""
+    pub recipient: str = "window"
+    pub symbols: Vec<str> = []
+    pub shortcut: str = ""
+    pub feature: str = ""
+    pub commandKey: bool = false
+    pub primary: bool = false
+    pub toggle: bool = false
+    pub frame: Vec<u64> = []
+    pub symbol: str = ""
+    pub action: str
+    pub kind: str
+    pub bar: bool = false
+    pub title: str = ""
+    pub hint: str = ""
+    pub label: str = ""
+    pub tag: i64 = 0
+    pub size: u64 = 0
+    pub weight: u64 = 0
+    pub color: i64 = 0
+}
+
+// The host constructs controls in this exact stacking order.
+pub fn window_fields() -> Vec<WindowField> {
+    let fields: Vec<WindowField> = [
+        WindowField { action: "back", bar: true, kind: "link", title: "‹ Back", frame: [160,13,68,34], shortcut: "[", commandKey: true },
+        WindowField { action: "topics", bar: true, kind: "link", title: "Topics", frame: [233,13,68,34], hint: "Choose topics for Featured videos" },
+        WindowField { action: "account", bar: true, kind: "link", feature: "EnableGoogleSignIn", title: "Account", frame: [306,13,76,34] },
+        WindowField { action: "submit", kind: "link", bar: true, title: "Search",
+                      hint: "Search YouTube or open a video link" },
+        WindowField { action: "search", kind: "search", bar: true, label: "Search videos or paste a link",
+                      hint: "Search videos or paste a link (⌘L)" },
+        WindowField { action: "play", kind: "playback", title: "Pause", shortcut: " ", primary: true, symbols: ["pause.fill","play.fill"] },
+        WindowField { action: "mute", kind: "playback", title: "Mute", symbols: ["speaker.wave.2.fill","speaker.slash.fill"] },
+        WindowField { action: "picture", kind: "playback", title: "PiP", label: "Picture in Picture", hint: "Picture in Picture", symbols: ["pip.enter"] },
+        WindowField { action: "full", kind: "playback", title: "Full Screen", hint: "Toggle full screen (F or double-click the video)",
+            symbols: ["arrow.up.left.and.arrow.down.right","arrow.down.right.and.arrow.up.left"] },
+        WindowField { action: "elapsed", kind: "clock", size: 13, color: 0xd6edff },
+        WindowField { action: "timeline", kind: "slider", label: "Seek" },
+        WindowField { action: "browse", kind: "link", bar: false, title: "‹ Browse", frame: [16,10,99,36], shortcut: "escape" },
+        WindowField { action: "previous", kind: "playback", title: "Previous", tag: -1, symbols: ["backward.end.fill"] },
+        WindowField { action: "next", kind: "playback", title: "Next", tag: 1, symbols: ["forward.end.fill"] },
+        WindowField { action: "background", kind: "checkbox", title: "Background playback",
+            hint: "Keep this video playing when you switch apps or minimize BloodTube. Resets when leaving a station or opening a separate video." },
+        WindowField { action: "details", kind: "link", title: "Channel & Comments",
+                      hint: "View channel information and public comments" },
+        WindowField { action: "save", kind: "link", title: "Save" },
+        WindowField { action: "audio", kind: "audio", label: "Audio language" },
+        WindowField { action: "quality", kind: "quality", symbol: "chevron.up.chevron.down", label: "Video quality",
+                      hint: "Maximum playback resolution. Auto adapts to your connection." },
+        WindowField { action: "author", kind: "link", tag: 1 },
+        WindowField { action: "headline", kind: "label", size: 20, weight: 2 },
+        WindowField { action: "detail", kind: "label", size: 14, color: -9 },
+        WindowField { action: "captions", recipient: "subtitles", kind: "playback", title: "Subtitles", label: "Subtitles", toggle: true, symbols: ["captions.bubble"] }
+    ]
+    let i = 0u64
+    while i < fields.len() {
+        fields[i].event = match fields[i].action {
+            "elapsed" | "headline" | "detail" => ""
+            "search" => "submit"
+            "previous" | "next" => "move"
+            _ => fields[i].action.clone()
+        }
+        if fields[i].kind == "playback" && fields[i].hint.is_empty() {
+            let title = fields[i].title.clone()
+            fields[i].hint = title
+        }
+        i += 1
+    }
+    fields
+}

@@ -1,0 +1,104 @@
+namespace tubecore
+
+test "tuner menu keeps playback and exit stops it before restoring the pinned page" {
+    let intent = BrowserIntent { event: "tab", section: 7, target: 7, live: true, featured: true }
+    assert command_order(browser_action(intent,false).commands) == "menu"
+    intent.target = 0
+    assert command_order(browser_action(intent,false).commands) == "stop,browser,featured"
+    intent.featured = false
+    assert command_order(browser_action(intent,false).commands) == "stop,browser,load"
+    intent.target = -1
+    assert browser_action(intent,false).commands.is_empty()
+}
+
+test "creator visits depart before opening and reject missing creator IDs" {
+    let intent = BrowserIntent { event: "channel", section: 0, browsing: false }
+    assert browser_action(intent,false).commands.is_empty()
+    intent.id = "UCSMOQeBJ2RAnuFungnQOxLg"
+    let action = browser_action(intent,false)
+    assert action.tab == 4 && command_order(action.commands) == "depart,channel"
+    intent.browsing = true
+    assert command_order(browser_action(intent,false).commands) == "channel"
+}
+
+test "search respects the first video parameter and empty search button focus" {
+    let intent = BrowserIntent { event: "search", section: 3, history: true }
+    assert command_order(browser_action(intent,true).commands) == "focus"
+    assert command_order(browser_action(intent,false).commands) == "text,blur,back"
+    intent.text = "https://youtube.com/watch?v=aqz-KE-bpKQ"
+    intent.host = "youtube.com"
+    intent.query = [["t","60"],["v","aqz-KE-bpKQ"],["v","00000000000"]]
+    assert command_order(browser_action(intent,true).commands) == "text,load"
+    intent.scheme = "https"
+    let action = browser_action(intent,false)
+    assert action.id == "aqz-KE-bpKQ" && command_order(action.commands) == "text,play"
+}
+
+test "details are bound to loaded player metadata and Back stays inside the browser" {
+    let intent = BrowserIntent { event: "details", section: 0, browsing: false, id: "aqz-KE-bpKQ" }
+    assert browser_action(intent,false).commands.is_empty()
+    intent.ready = true
+    assert command_order(browser_action(intent,false).commands) == "details"
+    intent.details = true
+    assert command_order(browser_action(intent,false).commands) == "close"
+    intent.event = "back"
+    intent.history = true
+    assert browser_action(intent,false).commands.is_empty()
+    intent.browsing = true
+    assert command_order(browser_action(intent,false).commands) == "blur,back"
+}
+
+test "bookmark targets follow playback and the guide preview independently" {
+    let intent = BrowserIntent { event: "bookmark", section: 0 }
+    assert browser_action(intent,false).commands.is_empty()
+    intent.section = 5
+    assert command_order(browser_action(intent,false).commands) == "writePreview,previewLabel"
+    intent.browsing = false
+    assert command_order(browser_action(intent,false).commands) == "writeCurrent,saveLabel,previewLabel"
+    intent.event = "watched"
+    assert browser_action(intent,false).library == "History"
+}
+
+test "removing a favorite refreshes Favorites without discarding other page results" {
+    let intent = BrowserIntent { event: "star", section: 1 }
+    let update = browser_action(intent,false)
+    assert update.library == "Saved" && command_order(update.commands) == "writeRow,badge,refresh,render"
+    intent.section = 2
+    assert command_order(browser_action(intent,false).commands) == "writeRow,badge"
+    intent.event = "follow"
+    let follow = browser_action(intent,false)
+    assert follow.library == "BoxSets" && command_order(follow.commands) == "writeRow,render"
+}
+
+test "hidden or occupied account UI and closed windows cannot start a session" {
+    let intent = BrowserIntent { event: "account", section: 0 }
+    assert browser_action(intent,false).commands.is_empty()
+    intent.accountEnabled = true
+    assert command_order(browser_action(intent,false).commands) == "account"
+    intent.accountActive = true
+    assert browser_action(intent,false).commands.is_empty()
+    intent.accountActive = false
+    intent.sheet = true
+    assert browser_action(intent,false).commands.is_empty()
+    intent.sheet = false
+    intent.closed = true
+    assert browser_action(intent,false).commands.is_empty()
+    intent.event = "channel"
+    intent.id = "UCSMOQeBJ2RAnuFungnQOxLg"
+    assert browser_action(intent,false).commands.is_empty()
+}
+
+test "pasted links open only validated video keys on supported HTTPS hosts" {
+    let key = "aqz-KE-bpKQ"
+    for text in [" https://youtu.be/$key?t=15 ", "https://m.youtube.com:443/shorts/$key/",
+                 "https://YouTube.com/live/$key#chapter","https://youtube.com/watch?list=x&%76=aqz%2DKE-bpKQ&v=other"] {
+        let result = browser_action(BrowserIntent { event: "search", text: text.clone(), section: 0 },true)
+        assert result.id == key && result.commands.contains("play")
+    }
+    for text in ["http://youtu.be/$key","https://youtube.com.invalid/watch?v=$key",
+                 "https://name@youtube.com/watch?v=$key","https://youtu.be/%FF",
+                 "https://youtube.com/watch?v&v=$key","https://youtube.com/watch?x=v#?v=$key",
+                 "https://youtube.com/watch?v=%2","https://youtu.be/$key%00","東京"] {
+        assert pasted_video(text).is_empty()
+    }
+}

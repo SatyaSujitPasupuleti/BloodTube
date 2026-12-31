@@ -1,0 +1,233 @@
+namespace tubecore
+
+// A request describes the visible section and the data available at launch.
+// Native adapters keep handles to views and cancellable requests.
+@derive(std.Json)
+pub struct BrowseRequest {
+    pub current: i64 = 0
+    pub channelID: str = ""
+    pub creator: str = ""
+    pub terms: str = ""
+    pub tab: i64
+    pub limit: u64
+    pub queries: Vec<str>
+    pub channel: str
+    pub search: str
+}
+
+@derive(std.Json)
+pub struct ShelfFetch {
+    pub station: bool = false
+    pub token: i64
+    pub index: u64
+    pub extract: ExtractRequest
+    pub creators: bool
+}
+
+@derive(std.Json)
+pub struct BrowsePlan {
+    pub commands: Vec<str> = []
+    pub creator: str = ""
+    pub url: str = ""
+    pub terms: str = ""
+    pub progress: BrowseProgress
+    pub selected: i64
+    pub library: str = ""
+    pub message: str = "Searching…"
+    pub inputs: Vec<ShelfFetch> = []
+    pub resetHero: bool = false
+    pub searchText: str = ""
+    pub guide: bool = false
+    pub live: bool = false
+    pub featured: bool = false
+    pub uploads: bool = false
+    pub searching: bool = false
+}
+
+priv fn selected_tab(tab: i64) -> i64 { if tab == 2 { 1 } else { tab } }
+
+priv fn library_key(tab: i64) -> str {
+    if tab == 1 { "Saved" } else if tab == 2 { "History" } else if tab == 6 { "BoxSets" } else { "" }
+}
+
+priv fn schedule_shelf(mut plan: BrowsePlan, move url: str) {
+    let index = plan.progress.finished.len()
+    plan.inputs.push(ShelfFetch { index, token: plan.progress.token, extract: media_request(url,true), creators: plan.guide })
+    plan.progress.finished.push(false)
+    if plan.guide { plan.progress.channels.push([]) }
+}
+
+pub fn browse(request: BrowseRequest) -> BrowsePlan {
+    let tab = request.tab
+    let plan = BrowsePlan {
+        progress: BrowseProgress { tab, token: request.current+1, depth: request.limit }
+        selected: selected_tab(tab), library: library_key(tab), guide: tab == 5,
+        live: tab == 7, featured: tab == 0, uploads: tab == 4, searching: tab == 3
+    }
+    plan.terms = if plan.searching { request.search.clone() } else { request.terms.clone() }
+    plan.creator = request.creator.clone()
+    plan.url = if plan.uploads && !request.channelID.is_empty() { resource_url(request.channelID,.Uploads) }
+               else { request.channel.clone() }
+    plan.resetHero = plan.featured || plan.guide
+    if plan.searching { plan.searchText = request.search.clone() }
+    if tab == 1 {
+        plan.message = "Click the star beside a video to add it to Favorites."
+    } else if tab == 2 {
+        plan.message = "Videos you play will appear here."
+    } else if tab == 6 {
+        plan.message = "Click a creator’s name and choose Subscribe. Local subscriptions stay on this Mac."
+    } else if plan.uploads {
+        let url = plan.url.clone()
+        schedule_shelf(mut plan,move url)
+    } else if plan.searching {
+        schedule_shelf(mut plan,"ytsearch${request.limit}:${request.search}")
+    } else if !plan.live {
+        for q in request.queries { schedule_shelf(mut plan,"ytsearch${request.limit}:$q") }
+    }
+    plan.progress.terms = plan.terms.clone()
+    plan.progress.creator = plan.creator.clone()
+    plan.progress.url = plan.url.clone()
+    plan.progress.message = plan.message.clone()
+    // Native hosts bind handles before launching any asynchronous work.
+    plan.commands = ["bind","context"]
+    if plan.uploads {
+        plan.progress.channelID = request.channelID.clone()
+        plan.commands.push("cover")
+    } else { plan.commands.push("clearCover") }
+    if plan.guide { plan.commands.push("guide"); plan.commands.push("blur") }
+    if plan.resetHero { plan.commands.push("clearHero") }
+    plan.commands.push("select")
+    plan.commands.push("reset")
+    plan.commands.push("groups")
+    if plan.live {
+        plan.commands.push("tune")
+    } else {
+        if !plan.library.is_empty() { plan.commands.push("library") }
+        else if !plan.inputs.is_empty() { plan.commands.push("fetch") }
+        plan.commands.push("render")
+    }
+    plan
+}
+
+@derive(std.Json)
+pub struct Snapshot {
+    pub save: bool
+    pub pin: bool
+    pub reload: bool
+    pub live: bool
+    pub searching: bool
+    pub selected: i64
+    pub library: str
+    pub capacity: u64
+}
+
+pub fn snapshot(tab: i64, target: i64, complete: bool, populated: bool) -> Snapshot {
+    Snapshot {
+        save: tab != 5 && (tab != target || tab == 3)
+        pin: tab == 0 && complete && populated
+        reload: !complete || tab == 7
+        live: tab == 7
+        searching: tab == 3
+        selected: selected_tab(tab)
+        library: library_key(tab)
+        capacity: 12
+    }
+}
+
+pub enum Completion { Ignore, Empty, Uploads, Guide, First, Results, EmptyGuide }
+pub fn complete(tab: i64, token: i64, current: i64, count: u64, hero: bool) -> Completion {
+    if token != current { return .Ignore }
+    if count == 0 && tab == 5 { return .EmptyGuide }
+    if count == 0 { return .Empty }
+    if tab == 4 { return .Uploads }
+    if tab == 5 { return .Guide }
+    if tab == 0 && !hero { return .First }
+    .Results
+}
+
+pub fn extractor_args(input: str, flat: bool) -> Vec<str> {
+    let channel = input.starts_with("https://www.youtube.com/channel/")
+    let mode = if flat || channel { "--flat-playlist" } else { "--no-playlist" }
+    let args: Vec<str> = ["--ignore-config","--socket-timeout","12","-j",mode]
+    if channel { args.push("-I"); args.push("1:16") }
+    args.push("--")
+    args.push(input.clone())
+    args
+}
+
+@derive(std.Json)
+pub struct SearchInput {
+    pub text: str
+    pub host: str
+    pub path: str
+    pub last: str
+    pub video: str
+    pub section: i64
+    pub history: bool
+}
+
+@derive(std.Json)
+pub struct SearchAction {
+    pub opening: str = "Opening video…"
+    pub text: str
+    pub play: str = ""
+    pub focus: bool = false
+    pub back: bool = false
+    pub tab: i64 = 0
+}
+
+// The platform URL parser supplies decoded components only for HTTPS.
+// A bare search string must never be interpreted as an extractor option.
+pub fn submit(input: SearchInput, button: bool) -> SearchAction {
+    let text = input.text.trim()
+    if text.is_empty() {
+        return SearchAction { text: "", focus: button, back: !button && input.section == 3 && input.history }
+    }
+    let youtube = input.host == "youtube.com" || input.host.ends_with(".youtube.com")
+    let path_id = input.path.starts_with("/shorts/") || input.path.starts_with("/live/")
+    let key = if input.host == "youtu.be" || (youtube && path_id) { input.last.clone() }
+        else if youtube { input.video.clone() } else { "" }
+    let play = if video_id(std.bytes.of_str(key)) { key.clone() } else { "" }
+    SearchAction { text: text.clone(), play, tab: 3 }
+}
+
+@derive(std.Json)
+pub struct Visit {
+    pub channelID: str = ""
+    pub tab: i64
+    pub target: i64
+    pub populated: bool
+    pub query: str
+    pub creator: str
+    pub url: str
+    pub message: str
+    pub offset: f64
+    pub depth: u64
+}
+
+@derive(std.Json)
+pub struct PageState {
+    pub channelID: str = ""
+    pub plan: Snapshot
+    pub section: i64
+    pub terms: str
+    pub search: str
+    pub creator: str
+    pub url: str
+    pub message: str
+    pub offset: f64
+    pub evict: bool
+}
+
+// Only view-independent data goes on the stack. The host retains references
+// to the original results, so restoring a page does not copy media metadata.
+pub fn page_state(v: Visit, complete: bool) -> PageState {
+    let plan = snapshot(v.tab,v.target,complete,v.populated)
+    let search = if plan.searching { v.query.clone() } else { "" }
+    let evict = plan.save && v.depth >= plan.capacity
+    PageState {
+        plan, channelID: v.channelID.clone(), section: v.tab, terms: v.query.clone(), search,
+        creator: v.creator.clone(), url: v.url.clone(), message: v.message.clone(),
+        offset: v.offset, evict
+    }
+}

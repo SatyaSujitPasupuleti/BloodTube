@@ -1,0 +1,150 @@
+namespace tubecore
+
+test "desktop commands have unique shortcuts and separate queue directions" {
+    let controls = desktop_controls()
+    let keys = Set.new<str>()
+    for menu in controls.menus {
+        for item in menu.items {
+            if !item.shortcut.is_empty() { assert keys.insert(item.shortcut.clone()) }
+        }
+    }
+    assert keys.contains("d") && keys.contains("l")
+    assert controls.fields[12].tag == -1 && controls.fields[13].tag == 1
+}
+
+test "fullscreen overrides live controls and sign in remains optional" {
+    let controls = desktop_controls()
+    assert !controls.surfaces[3].receiver && controls.surfaces[3].full == "Exit Full"
+    assert controls.surfaces[2].full == "Exit Full" && !controls.surfaces[2].receiver
+    assert controls.surfaces[1].receiver && controls.surfaces[1].corner == 14
+    assert !controls.surfaces[0].receiver && controls.surfaces[0].corner == 0
+    assert controls.fields[0].shortcut == "[" && controls.fields[2].action == "account"
+}
+
+test "returning from playback refreshes only the affected libraries" {
+    let model = browser(true)
+    assert model.sections.len() == model.titles.len()
+    assert model.sections[1].refresh == "Saved" && model.sections[1].refreshOnSave
+    assert model.sections[2].refresh == "History" && !model.sections[2].refreshOnSave
+    assert model.sections[5].guide && model.sections[5].bookmarkPreview
+    assert model.sections[6].creator && model.sections[7].receiver
+}
+
+test "player bindings keep media outside the overlay and quality outside the receiver fade" {
+    let groups = control_groups()
+    assert groups.window.len() == 15 && groups.window[7] == "media"
+    assert groups.deck.len() == 11 && groups.deck[10] == "quality"
+    assert !groups.overlay.contains("media") && !groups.overlay.contains("bottomShade")
+    assert groups.fade.contains("bottomShade") && !groups.fade.contains("quality")
+    assert groups.hideInReceiver.contains("audio") && !groups.hideInReceiver.contains("captions")
+    for command in window_fields() {
+        if command.kind != "playback" { continue }
+        assert groups.compact.contains(command.action)
+        assert groups.overlay.contains(command.action) && groups.fade.contains(command.action)
+        let changes = command.action == "play" || command.action == "mute" || command.action == "full"
+        if changes { assert command.symbols.len() == 2 } else { assert command.symbols.len() == 1 }
+    }
+}
+
+test "window construction contains every control exactly once and preserves stacking" {
+    let controls = desktop_controls()
+    let mounted = Set.new<str>()
+    let order: Vec<str> = []
+    for field in controls.fields {
+        assert mounted.insert(field.action.clone())
+        order.push(field.action.clone())
+    }
+    assert order.len() == 23
+    assert command_order(order) == "back,topics,account,submit,search,play,mute,picture,full,elapsed,timeline,browse,previous,next,background,details,save,audio,quality,author,headline,detail,captions"
+    assert controls.fields[2].feature == "EnableGoogleSignIn"
+    assert !controls.fields[11].bar && controls.fields[11].shortcut == "escape"
+    for action in controls.groups.overlay { assert mounted.contains(action) }
+    for action in controls.groups.deck { assert action == "bottomShade" || mounted.contains(action) }
+}
+
+test "presentation keeps PiP alive while browsing and only enables details after metadata" {
+    let view = desktop_controls().presentation
+    assert view.initial.hide.contains("surface") && view.initial.hide.contains("player")
+    assert view.browser.hide.len() == 1 && view.browser.hide[0] == "player"
+    assert view.browser.disable.is_empty() && view.browser.show.len() == 3
+    assert view.opening.disable[0] == "details" && view.metadata.enable[0] == "details"
+    assert view.loading.disable[0] == "author" && view.loading.disable[1] == "quality"
+    assert view.direct.hide[0] == view.adaptive.show[0]
+    assert view.direct.show[0] == view.adaptive.hide[0]
+    assert view.direct.show.len() == 6 && view.direct.show[3] == "picture"
+}
+
+test "station banner outlives tuning until playback or departure" {
+    let view = Presentation {}
+    assert view.tuning.show[1] == view.lost.show[0] && view.station.show[0] == "banner"
+    assert view.tuned.hide[0] == "banner" && view.leaveStation.hide[1] == "banner"
+    assert view.tuning.disable.len() == 3 && view.lost.disable.len() == 2
+}
+
+test "window resize preserves browsing tabs during detached playback" {
+    for style in desktop_controls().surfaces {
+        assert !style.layout[1].hide.contains("tabs") && !style.layout[1].show.contains("tabs")
+        assert style.layout[0].show.contains("tabs") == style.receiver
+        assert style.layout[0].hide.contains("tabs") != style.receiver
+        assert style.layout[0].hide.contains("audio") == style.receiver
+        assert style.navigationAppearance.contains("audio") && style.navigationAppearance.contains("quality")
+        assert style.systemAppearance.contains("background") == style.immersive
+        assert style.systemAppearance.contains("quality") == style.receiver
+    }
+}
+
+test "window controls submit whole queries and commit normalized seeks on release" {
+    let controls = desktop_controls()
+    let behavior = controls.behavior
+    assert behavior.wholeSearch && behavior.largeSearch
+    assert behavior.seekMin == 0.0 && behavior.seekMax == 1.0 && !behavior.continuousSeek
+    assert behavior.centerClock && behavior.clockWeight == 1
+    for field in controls.fields {
+        if field.kind != "playback" { continue }
+        if field.action == "picture" { assert field.hint == "Picture in Picture" }
+        else if field.action == "full" { assert field.hint == "Toggle full screen (F or double-click the video)" }
+        else { assert field.hint == field.title }
+    }
+}
+
+test "Classic uses light navigation over a dark window and keeps floating playback visible" {
+    let model = browser(false)
+    let window = model.window
+    assert window.darkWindow && !window.darkNavigation && window.transparentTitlebar
+    assert !window.showTitle && window.overlayScroll
+    let player = model.controls.player
+    assert player.floatingAcrossSpaces && player.floatingOverFullscreen
+    assert player.floatingWhenInactive && player.dragByBackground
+}
+
+test "window feature selection is opt in and preserves the surrounding control order" {
+    let source = browser(true)
+    let defaults = configured_browser(source,true,[])
+    let other = configured_browser(source,false,["unrelated"])
+    let signed = configured_browser(source,true,["EnableGoogleSignIn"])
+    assert defaults.host.startup.contains("embed") && other.host.startup.contains("create")
+    assert defaults.controls.fields.len()+1 == signed.controls.fields.len()
+    assert other.controls.fields.len() == defaults.controls.fields.len()
+    assert signed.controls.fields[2].action == "account" && signed.controls.fields[2].event == "account"
+    let i = 0u64
+    for field in defaults.controls.fields {
+        assert field.action != "account" && field.action == other.controls.fields[i].action
+        let slot = if i < 2 { i } else { i+1 }
+        assert field.action == signed.controls.fields[slot].action
+        if field.kind == "clock" || field.kind == "label" { assert field.event.is_empty() }
+        else { assert !field.event.is_empty() }
+        if field.action == "captions" { assert field.recipient == "subtitles" }
+        else { assert field.recipient == "window" }
+        if field.action == "previous" || field.action == "next" { assert field.event == "move" }
+        if field.action == "search" || field.action == "submit" { assert field.event == "submit" }
+        i += 1
+    }
+}
+
+test "fullscreen interaction pins the overlay while adjusting seek, audio or resolution" {
+    let groups = control_groups()
+    assert command_order(groups.pinOverlay) == "timeline,audio,quality"
+    assert command_order(groups.shades) == "topShade,bottomShade"
+    for control in groups.pinOverlay { assert groups.overlay.contains(control) }
+    assert overlay(true,true,8.0) && !overlay(true,false,8.0)
+}

@@ -1,0 +1,152 @@
+namespace tubedesktop
+
+@repr(transparent) struct Handle { priv raw: u64 }
+
+extern service Player {
+    fn create() -> Option<Handle> = "mpv_create"
+    fn option(h: Handle, name: std.ffi.CStr, value: std.ffi.CStr) -> i32 = "mpv_set_option_string"
+    fn init(h: Handle) -> i32 = "mpv_initialize"
+    fn command(h: Handle, command: std.ffi.CStr) -> i32 = "mpv_command_string"
+    fn property(h: Handle, key: std.ffi.CStr, fmt: i32, @ptr mut value: [f64]) -> i32 = "mpv_get_property"
+    fn flag_value(h: Handle, key: std.ffi.CStr, fmt: i32, @ptr mut value: [i32]) -> i32 = "mpv_get_property"
+    fn destroy(h: Handle) = "mpv_terminate_destroy"
+}
+
+fn prepare(h: Handle, silent: bool) -> bool needs { Player } {
+    if silent {
+        let _ = Player.option(h, c"vo", c"null")
+        let _ = Player.option(h, c"ao", c"null")
+    }
+    let _ = Player.option(h, c"config", c"no")
+    let _ = Player.option(h, c"input-default-bindings", c"yes")
+    let _ = Player.option(h, c"input-vo-keyboard", c"yes")
+    let _ = Player.option(h, c"osc", c"yes")
+    let _ = Player.option(h, c"hwdec", c"auto-safe")
+    let _ = Player.option(h, c"ytdl", c"yes")
+    let _ = Player.option(h, c"script-opts", c"ytdl_hook-ytdl_path=bdlp")
+    Player.init(h) >= 0
+}
+
+fn send(h: Handle, text: str) -> bool needs { Player } {
+    provide { std.mem.Arena } {
+        let command = std.ffi.CStr.from_str(text) ?? return false
+        Player.command(h, command) >= 0
+    }
+}
+
+fn number(h: Handle, key: std.ffi.CStr) -> f64 needs { Player } {
+    let result: [f64; 1] = [0.0]
+    if Player.property(h, key, 5, mut result) < 0 { return 0.0 }
+    result[0]
+}
+
+// Bound the native video window independently of the decoded resolution.
+fn float_scale(width: f64, height: f64) -> f64 {
+    if width < 1.0 || height < 1.0 { return 1.0 }
+    let x = 416.0 / width
+    let y = 260.0 / height
+    if x < y { x } else { y }
+}
+
+fn apply(h: Handle, mut s: State, move control: Control) needs { Player } {
+    let ok = match control {
+        .Load(id) => {
+            let url = tubecore.resource_url(id,.Watch)
+            if url.is_empty() { return }
+            let height = s.height
+            let resume = s.resume
+            let paused = s.playing == id && s.paused
+            if s.playing != id { close_details(mut s) }
+            s.playing = id.clone()
+            s.resume = 0
+            s.opening = 20
+            s.lost_focus_at = 0
+            s.position = resume
+            send(h, "set start $resume") && send(h, "set ytdl-format bestvideo[height<=$height]+bestaudio/best[height<=$height]") &&
+                send(h, "loadfile $url replace") && send(h, if paused { "set pause yes" } else { "set pause no" })
+        }
+        .Pause => match tubecore.toggle(!flag(h, c"pause"), flag(h, c"eof-reached"), true) {
+            .Pause => send(h, "set pause yes")
+            .Resume => send(h, "set pause no")
+            .Replay => send(h, "seek 0 absolute") && send(h, "set pause no")
+            .Ignore => true
+        }
+        .Audio => send(h, "cycle audio")
+        .Captions => send(h, "cycle sub")
+        .Float => {
+            if s.floating {
+                let scale = s.inline_scale
+                send(h, "set ontop no") && send(h, "set auto-window-resize yes") &&
+                    send(h, if s.inline_border { "set border yes" } else { "set border no" }) &&
+                    send(h, "set window-scale $scale") &&
+                    send(h, if s.inline_fullscreen { "set fullscreen yes" } else { "set fullscreen no" })
+            } else {
+                let current = number(h, c"current-window-scale")
+                s.inline_scale = if current > 0.0 { current } else { 1.0 }
+                s.inline_border = flag(h, c"border")
+                s.inline_fullscreen = flag(h, c"fullscreen")
+                let scale = float_scale(number(h, c"dwidth"), number(h, c"dheight"))
+                send(h, "set fullscreen no") && send(h, "set keepaspect yes") &&
+                    send(h, "set keepaspect-window yes") && send(h, "set video-unscaled no") &&
+                    send(h, "set panscan 0") && send(h, "set video-zoom 0") &&
+                    send(h, "set video-pan-x 0") && send(h, "set video-pan-y 0") &&
+                    send(h, "set window-scale $scale") && send(h, "set auto-window-resize no") &&
+                    send(h, "set border no") && send(h, "set ontop yes")
+            }
+        }
+        .Mute => send(h, "cycle mute")
+        .Back => send(h, "seek -10 relative")
+        .Forward => send(h, "seek 10 relative")
+        .Fullscreen => send(h, "cycle fullscreen")
+        .Retune => { close_details(mut s); s.playing = ""; s.opening = 0; send(h,"stop") }
+        .Stop => { close_details(mut s); s.station.active = false; s.watching = .None; s.playing = ""; s.status = "Stopped"; send(h, "stop") }
+    }
+    if !ok { s.status = "Player command failed" }
+}
+
+fn refresh(h: Handle, mut s: State) needs { Player } {
+    if s.opening > 0 {
+        s.opening -= 1
+        if flag(h, c"idle-active") { return }
+        s.opening = 0
+    }
+    let t = number(h, c"time-pos")
+    if t > 0.0 {
+        s.position = t.to_u64()
+        if s.watching.take() is .Some(video) {
+            if video.id == s.playing { edit_collection(mut s,"watched",move video) }
+        }
+    }
+    s.paused = flag(h, c"pause")
+    s.muted = flag(h, c"mute")
+    s.floating = flag(h, c"ontop")
+    if flag(h, c"idle-active") {
+        s.status = if s.position > 0 { "Playback finished" } else { "Unable to start video" }
+        close_details(mut s)
+        advance_station(mut s, s.position == 0)
+        s.playing = ""
+    }
+}
+
+fn flag(h: Handle, key: std.ffi.CStr) -> bool needs { Player } {
+    let value: [i32; 1] = [0]
+    Player.flag_value(h, key, 3, mut value) >= 0 && value[0] != 0
+}
+
+// The controller and the video output are separate native windows.
+// Allow focus to move between them before applying background policy.
+fn enforce(h: Handle, mut s: State, controller: bool, now: u64) needs { Player } {
+    let minimized = flag(h, c"window-minimized")
+    let context = tubecore.PlaybackContext {
+        foreground: !minimized && (controller || flag(h, c"focused"))
+        pip: !minimized && s.floating
+        background: s.background
+    }
+    if tubecore.can_play(context) || s.paused {
+        s.lost_focus_at = 0
+    } else if s.lost_focus_at == 0 {
+        s.lost_focus_at = now
+    } else if now - s.lost_focus_at >= 600_000_000 {
+        let _ = send(h, "set pause yes")
+    }
+}

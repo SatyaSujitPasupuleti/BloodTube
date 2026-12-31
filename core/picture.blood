@@ -1,0 +1,153 @@
+namespace tubecore
+
+// An AVKit restore request arrives before the stop callback. Keep the source
+// alive until that callback even when the browser is still visible.
+pub enum PictureEvent { Reset, Requested, Waiting, Started, Restore, Ended, Failed }
+@derive(Copy, std.Json)
+pub struct PictureState {
+    pub floating: bool = false
+    pub starting: bool = false
+    pub restoring: bool = false
+}
+
+pub struct PictureUpdate {
+    pub state: PictureState
+    pub browse: bool = false
+    pub stop: bool = false
+}
+
+pub fn picture_update(current: PictureState, event: PictureEvent, browsing: bool) -> PictureUpdate {
+    let active = PictureState { floating: true }
+    match event {
+        .Reset => PictureUpdate { state: PictureState {} }
+        .Requested => PictureUpdate { state: active }
+        .Waiting => PictureUpdate { state: PictureState { floating: true, starting: true } }
+        .Started => PictureUpdate { state: active, browse: !browsing }
+        .Restore => PictureUpdate { state: PictureState { floating: current.floating,
+            starting: current.starting, restoring: true } }
+        .Ended => PictureUpdate { state: PictureState {}, stop: browsing && !current.restoring }
+        .Failed => PictureUpdate { state: PictureState {} }
+    }
+}
+
+pub enum ExpandAction { Ignore, LeaveCinema, ToggleWindow }
+
+pub fn expand_action(browsing: bool, cinema: bool, fullscreen: bool) -> ExpandAction {
+    if browsing { return .Ignore }
+    if cinema && !fullscreen { return .LeaveCinema }
+    .ToggleWindow
+}
+
+// Will-notifications arrive before the host's visibility properties change.
+// Treat each cause independently so an unhide cannot cancel a minimize.
+pub enum VisibilityEvent { Resign, Activate, Hide, Show, Minimize, Restore }
+
+pub fn visibility(mask: i64, event: VisibilityEvent) -> i64 {
+    match event {
+        .Resign => mask | 1
+        .Activate => mask & 6
+        .Hide => mask | 2
+        .Show => mask & 5
+        .Minimize => mask | 4
+        .Restore => mask & 3
+    }
+}
+
+pub fn playback_allowed(mask: i64, active: bool, visible: bool, minimized: bool,
+                        pip: bool, background: bool) -> bool {
+    can_play(PlaybackContext { foreground: mask == 0 && active && visible && !minimized, pip, background })
+}
+
+// Both the delayed retry and the watchdog refer to one native controller.
+// A controller may be replaced even if its video generation stays the same.
+pub struct PictureProbe {
+    pub generation: i64
+    pub token: i64
+    pub matches: bool
+    pub waiting: bool
+    pub active: bool
+    pub possible: bool
+    pub direct: bool
+    pub decoded: bool
+    pub captioned: bool
+    pub canvas: bool
+    pub remaining: i64
+    pub watchdog: bool
+}
+
+pub enum ProbeAction { Ignore, Start, Retry, Unavailable, Timeout }
+
+pub struct ProbePlan {
+    pub action: ProbeAction
+    pub delay: i64 = 0
+    pub remaining: i64 = 0
+}
+
+pub fn picture_probe(input: PictureProbe) -> ProbePlan {
+    let current = input.generation == input.token && input.matches && input.waiting
+    if !current || input.active { return ProbePlan { action: .Ignore } }
+    if input.watchdog { return ProbePlan { action: .Timeout } }
+    let ready = if input.direct { input.decoded } else { !input.captioned || input.canvas }
+    match start_picture(current,input.possible,ready,input.remaining) {
+        .Ignore => ProbePlan { action: .Ignore }
+        .Start => ProbePlan { action: .Start, delay: 2000 }
+        .Retry => ProbePlan { action: .Retry, delay: 80, remaining: input.remaining-1 }
+        .Fail => ProbePlan { action: .Unavailable }
+    }
+}
+
+// A single destination is reserved while the native panel closes. A newer
+// explicit request replaces the earlier one. The host retains the video object.
+@derive(Copy, std.Json)
+pub enum PendingDestination { None, Video, Channel(i64) }
+
+@derive(Copy, std.Json)
+pub struct PendingNavigation {
+    pub destination: PendingDestination = .None
+    pub search: bool = false
+}
+
+pub enum NavigationIntent { Video, Channel(i64), Search, BrowserVisible, Closed, Cancel }
+pub enum NavigationEffect { None, StopPicture, Play, Tune(i64), Focus, Browse }
+
+pub struct NavigationUpdate {
+    pub pending: PendingNavigation
+    pub effect: NavigationEffect = .None
+}
+
+pub fn picture_navigation(current: PendingNavigation, event: NavigationIntent,
+                          section: i64, browsing: bool) -> NavigationUpdate {
+    let next = NavigationUpdate { pending: current }
+    match event {
+        .Video => {
+            next.pending.destination = .Video
+            next.effect = .StopPicture
+        }
+        .Channel(index) => {
+            if index >= 0 {
+                next.pending.destination = .Channel(index)
+                next.effect = .StopPicture
+            }
+        }
+        .Search => {
+            next.pending.search = !browsing
+            next.effect = if browsing { .Focus } else { .Browse }
+        }
+        .BrowserVisible => {
+            next.pending.search = false
+            if current.search { next.effect = .Focus }
+        }
+        .Cancel => { next.pending.destination = .None }
+        .Closed => {
+            next.pending = PendingNavigation {}
+            match current.destination {
+                .Channel(index) => {
+                    if handoff(true,false,section) is .Tune { next.effect = .Tune(index) }
+                }
+                .Video => { next.effect = .Play }
+                .None => {}
+            }
+        }
+    }
+    next
+}

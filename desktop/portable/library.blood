@@ -1,0 +1,167 @@
+namespace tubedesktop
+
+// Use per-user storage. No platform paths or user data in the application bundle.
+fn library_path(name: str) -> str needs { std.sys.Env, std.sys.Fs } {
+    let base = std.sys.Env.var("LOCALAPPDATA") ?? std.sys.Env.var("XDG_DATA_HOME") ??
+        std.sys.Env.var("HOME") ?? ""
+    if base.is_empty() { return "" }
+    let dir = "$base/.bloodtube"
+    std.sys.Fs.make_dir_all(dir) ?? return ""
+    "$dir/$name.json"
+}
+
+fn restore_topics(path: str) -> Vec<str> needs { std.sys.Fs } {
+    if path.is_empty() { return [] }
+    let text = std.sys.Fs.read_text(path) ?? return []
+    let names = std.json.decode<Vec<str>>(text) ?? return []
+    let selection = tubecore.feeds(names,"",false)
+    if !selection.valid { return [] }
+    selection.names
+}
+
+fn persist_topics(mut s: State, path: str) needs { std.sys.Fs } {
+    if !s.home.dirty { return }
+    s.home.dirty = false
+    if path.is_empty() { s.home.warning = "Topics are only available this session"; return }
+    std.sys.Fs.write_atomic(path,std.json.encode(s.home.names)) ?? {
+        s.home.warning = "Could not save topics. Your selection will last until you quit."
+    }
+}
+
+@derive(Copy)
+enum Collection { Results, Favorites, History, Channels }
+
+fn visible_rows(s: State) -> view Vec<Video> {
+    match s.collection {
+        .Results => s.results
+        .Favorites => s.saved
+        .History => s.history
+        .Channels => s.subscriptions
+    }
+}
+
+fn collection_help(collection: Collection) -> str {
+    let tab: i64 = match collection { .History => 2, .Channels => 6, .Favorites => 1, .Results => 0 }
+    if tab == 6 { return "Subscribe to a creator to see their channel here." }
+    if tab == 1 { return "Save videos to find them here." }
+    tubecore.browse(tubecore.BrowseRequest { tab, limit: 16, queries: [], channel: "", search: "" }).message
+}
+
+fn contains_video(rows: [Video], id: str) -> bool {
+    for row in rows { if row.id == id { return true } }
+    false
+}
+
+fn play_video(mut s: State, move video: Video, move rows: Vec<Video>) {
+    if !tubecore.video_id(video.id) { return }
+    s.queue = move rows
+    load_queued(mut s,move video)
+}
+
+fn step_queue(mut s: State, delta: i64) {
+    if s.station.active { return }
+    let slot = if delta < 0 { s.navigation.backward } else { s.navigation.forward }
+    if slot < 0 { return }
+    let video = s.queue.get(slot.to_u64()) ?? return
+    load_queued(mut s,move video)
+}
+
+priv fn load_queued(mut s: State, move video: Video) {
+    let ids: Vec<str> = []
+    for row in s.queue { ids.push(row.id.clone()) }
+    s.navigation = tubecore.queue_navigation(ids,video.id,false)
+    if s.tv.state.active { receiver_event(mut s,"end",0) }
+    s.station.active = false
+    s.resume = 0
+    s.command = .Some(.Load(video.id.clone()))
+    s.status = "Playing in mpv · ${video.title}"
+    s.watching = .Some(move video)
+}
+
+priv fn apply_edit(mut rows: Vec<Video>, key: str, move video: Video) -> bool {
+    let channels = key == "BoxSets"
+    let ids: Vec<str> = []
+    for row in rows {
+        ids.push(if channels { row.creator.clone() } else { row.id.clone() })
+    }
+    let order = tubecore.library_order(key,if channels { video.creator.clone() } else { video.id.clone() },ids) ?? return false
+    let result: Vec<Video> = []
+    if order.insert {
+        if channels {
+            result.push(Video { id: video.id, author: video.author, creator: video.creator, title: "" })
+        } else { result.push(move video) }
+    }
+    for i in order.keep { result.push(rows[i].clone()) }
+    rows = move result
+    true
+}
+
+fn edit_collection(mut s: State, move event: str, move video: Video) {
+    let action = tubecore.browser_action(tubecore.BrowserIntent { event, section: s.progress.tab },false)
+    match action.library {
+        "History" => if apply_edit(mut s.history,action.library,move video) { s.history_dirty = true }
+        "BoxSets" => if apply_edit(mut s.subscriptions,action.library,move video) { s.subscriptions_dirty = true }
+        "Saved" => if apply_edit(mut s.saved,action.library,move video) { s.dirty = true }
+        _ => {}
+    }
+}
+
+fn restore_collection(path: str, channels: bool) -> Vec<Video> needs { std.sys.Fs } {
+    if path.is_empty() { return [] }
+    let text = std.sys.Fs.read_text(path) ?? return []
+    let rows = std.json.decode<Vec<Video>>(text) ?? return []
+    let valid: Vec<Video> = []
+    for row in rows {
+        if channels {
+            if !tubecore.channel_id(std.bytes.of_str(row.creator)) { continue }
+        } else if !tubecore.video_id(row.id) { continue }
+        valid.push(row.clone())
+    }
+    valid
+}
+
+priv fn store_collection(path: str, rows: Vec<Video>) -> bool needs { std.sys.Fs } {
+    if path.is_empty() { return false }
+    std.sys.Fs.write_atomic(path,std.json.encode(rows)) ?? return false
+    true
+}
+
+fn persist_collections(mut s: State, favorites: str, history: str, channels: str) needs { std.sys.Fs } {
+    if s.dirty {
+        s.dirty = false
+        if !store_collection(favorites,s.saved) { s.home.warning = "Could not save favorites" }
+    }
+    if s.history_dirty {
+        s.history_dirty = false
+        if !store_collection(history,s.history) { s.home.warning = "Could not save watch history" }
+    }
+    if s.subscriptions_dirty {
+        s.subscriptions_dirty = false
+        if !store_collection(channels,s.subscriptions) { s.home.warning = "Could not save subscriptions" }
+    }
+}
+
+fn draw_video(s: State, video: Video, i: u64, mut v: ui.View<Msg>) {
+    v.col("video$i",ui.Box { gap: 4.0 }) { mut v =>
+        if !(s.collection is .Channels) {
+            v.row("video-actions",ui.Box { gap: 8.0 }) { mut v =>
+                v.button("play","Play",.Play(i))
+                if s.collection is .Favorites { v.button("remove","Remove",.Save(i)) }
+                else if contains_video(s.saved,video.id) { v.text("saved","✓ Saved",ui.StyleId.none()) }
+                else { v.button("save","Save",.Save(i)) }
+                v.text("title",video.title,ui.StyleId.none())
+            }
+        }
+        v.row("creator",ui.Box { gap: 8.0 }) { mut v =>
+            if tubecore.channel_id(std.bytes.of_str(video.creator)) {
+                let followed = false
+                for row in s.subscriptions {
+                    if video.creator == row.creator { followed = true; break }
+                }
+                v.button("channel",if video.author.is_empty() { "View channel" } else { video.author.clone() },.Author(i))
+                v.button("follow",if followed { "Unsubscribe" } else { "Subscribe" },.Follow(i))
+            } else { v.text("author",video.author,ui.StyleId.none()) }
+            v.text("stats","${video.runtime}   ${video.stats}",ui.StyleId.none())
+        }
+    }
+}

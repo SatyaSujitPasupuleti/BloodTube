@@ -1,0 +1,198 @@
+namespace tubecore
+
+// Fit at presentation time. The original raster and subtitle canvas stay
+// untouched even when the system resizes its panel to a different aspect.
+pub fn panel_fit(source_w: f64, source_h: f64, x: f64, y: f64, w: f64, h: f64, mut out: [f64]) {
+    if out.len() < 4 { return }
+    if out.len() > 4 { out[4] = 0.0 }
+    if source_w <= 0.0 || source_h <= 0.0 || w <= 0.0 || h <= 0.0 {
+        rect(mut out,0,0.0,0.0,0.0,0.0)
+        return
+    }
+    let scale = std.num.min(w/source_w,h/source_h)
+    let width = source_w*scale
+    let height = source_h*scale
+    if out.len() > 4 { out[4] = std.num.max(12.0,height*0.07) }
+    rect(mut out,0,x+w/2.0-width/2.0,y+h/2.0-height/2.0,width,height)
+}
+
+pub fn mini_size(video_w: f64, video_h: f64, w: f64, h: f64, title: f64,
+                 previous: f64, preferred: f64, mut out: [f64]) -> bool {
+    if out.len() < 3 { return false }
+    let ratio = if video_w > 0.0 && video_h > 0.0 { video_w/video_h } else { 16.0/9.0 }
+    if ratio-previous < 0.002 && previous-ratio < 0.002 { return false }
+    let maximum = std.num.min(w-24.0,(h-title-24.0)*ratio)
+    if maximum <= 0.0 { return false }
+    let minimum = std.num.min(maximum,std.num.max(220.0,112.0*ratio))
+    let width = if preferred > 0.0 { preferred } else { std.num.min(416.0,h*0.45*ratio) }
+    out[0] = ratio
+    out[1] = minimum
+    out[2] = std.num.clamp(width,minimum,maximum)
+    if out.len() >= 5 {
+        out[3] = minimum/ratio
+        out[4] = out[2]/ratio
+    }
+    true
+}
+
+pub fn inspector_frames(w: f64, h: f64, mut out: [f64]) {
+    if out.len() < 28 { return }
+    rect(mut out,0,17.0,12.0,w-68.0,24.0)
+    rect(mut out,1,17.0,36.0,w-32.0,18.0)
+    rect(mut out,2,w-45.0,8.0,34.0,34.0)
+    rect(mut out,3,13.0,56.0,128.0,34.0)
+    rect(mut out,4,w-93.0,56.0,80.0,34.0)
+    rect(mut out,5,12.0,95.0,w-24.0,30.0)
+    rect(mut out,6,2.0,134.0,w-2.0,std.num.max(1.0,h-134.0))
+}
+
+pub fn inspector_width(width: f64) -> f64 {
+    std.num.clamp(std.f64.floor(width*0.30),308.0,410.0)
+}
+
+// Origin is relative to the visible display, including displays to the left
+// or below the primary. Use the actual decorated frame from the window host.
+pub fn mini_origin(x: f64, y: f64, w: f64, h: f64, panel_w: f64, panel_h: f64,
+                   visible: bool, old_x: f64, old_y: f64, mut out: [f64]) {
+    if out.len() < 2 { return }
+    let right = std.num.max(x,x+w-panel_w)
+    let top = std.num.max(y,y+h-panel_h)
+    out[0] = std.num.clamp(if visible { old_x } else { right-20.0 },x,right)
+    out[1] = std.num.clamp(if visible { old_y } else { y+20.0 },y,top)
+}
+
+@derive(std.Json)
+pub struct MiniControl {
+    pub action: str
+    pub frame: Vec<u64>
+    pub hint: str
+    pub symbol: str
+}
+
+@derive(std.Json)
+pub struct TransportFace {
+    pub action: str
+    pub title: str
+    pub symbol: str
+    pub alternate: bool
+}
+
+// The deck and floating toolbar use the same actions and state. Build
+// the four variants at startup so a playback tick needs no JSON encoding.
+pub fn transport_faces(paused: bool, muted: bool) -> Vec<TransportFace> {
+    let result: Vec<TransportFace> = []
+    for key in window_fields() {
+        let alternate = match key.action {
+            "play" => paused
+            "mute" => muted
+            _ => continue
+        }
+        let title = if !alternate { key.title.clone() } else if key.action == "play" { "Play" } else { "Unmute" }
+        let index: u64 = if alternate { 1 } else { 0 }
+        result.push(TransportFace {
+            action: key.action.clone(), title, alternate,
+            symbol: key.symbols[index].clone()
+        })
+    }
+    result
+}
+
+@derive(std.Json)
+pub struct PlayerPresentation {
+    pub videoScale: str = "fit"
+    pub nativeControls: bool = false
+    pub allowPicture: bool = true
+    pub videoAlpha: f64 = 1.0
+    pub floatingAcrossSpaces: bool = true
+    pub floatingOverFullscreen: bool = true
+    pub floatingWhenInactive: bool = true
+    pub dragByBackground: bool = true
+    pub captionInterval: f64
+    pub captionBuffers: u64 = 5
+    pub adaptiveBinding: Vec<Vec<str>>
+    pub directBinding: Vec<Vec<str>>
+    pub releaseBinding: Vec<Vec<str>>
+    pub sourceBinding: Vec<str> = ["detach","qualityMenu","initialQuality"]
+    pub stopBinding: Vec<str> = ["closeDirect","clearSource","detach"]
+    pub nowPlaying: str = "Now Playing"
+    pub backdrop: f64 = -2.0
+    pub shadeAlpha: f64 = 0.78
+    pub floating: Vec<MiniControl>
+    pub faces: Vec<Vec<TransportFace>>
+    pub initial: Vec<u64> = [0,0,416,234]
+    pub toolbar: Vec<u64> = [0,0,104,24]
+    pub source: Vec<u64> = [0,0,320,180]
+    pub loadingQuality: ResolutionBinding
+    pub resume: str = "Turn TV On"
+    pub browse: str = "‹ Browse"
+}
+
+pub fn player_presentation() -> PlayerPresentation {
+    PlayerPresentation {
+        loadingQuality: resolution_binding(ResolutionMenu { levels: [], limit: 0 },true)
+        captionInterval: 1.0/60.0
+        adaptiveBinding: [decoder_binding(false,false),decoder_binding(false,true)]
+        directBinding: [decoder_binding(true,false),decoder_binding(true,true)]
+        releaseBinding: [decoder_release(false,false),decoder_release(true,false),
+                         decoder_release(false,true),decoder_release(true,true)]
+        faces: [transport_faces(false,false),transport_faces(true,false),
+                transport_faces(false,true),transport_faces(true,true)]
+        floating: [
+            MiniControl { action: "play", frame: [0,0,30,24], hint: "Play or pause",
+                symbol: "pause.fill" },
+            MiniControl { action: "mute", frame: [32,0,30,24], hint: "Mute or unmute",
+                symbol: "speaker.wave.2.fill" },
+            MiniControl { action: "restore", frame: [64,0,30,24], hint: "Return to player",
+                symbol: "pip.exit" }
+        ]
+    }
+}
+
+// The host converts layer coordinates. Ignore sub-point rounding only when
+// the backing layer already contains every edge of the decoded image.
+pub fn panel_adjust(contained: bool, dx: f64, dy: f64, dw: f64, dh: f64, source: f64,
+                    x: f64, y: f64, w: f64, h: f64, anchorX: f64, anchorY: f64,
+                    mut transform: [f64]) -> bool {
+    if transform.len() < 3 || source <= 0.0 || w <= 0.0 || h <= 0.0 { return false }
+    if contained && dx > -1.0 && dx < 1.0 && dy > -1.0 && dy < 1.0 &&
+       dw > -1.0 && dw < 1.0 && dh > -1.0 && dh < 1.0 { return false }
+    transform[0] = w/source
+    transform[1] = x+w*anchorX
+    transform[2] = y+h*anchorY
+    true
+}
+
+// Keep a live resize across source changes. A hidden panel's old content
+// dimensions can be stale after switching displays.
+pub fn panel_width(visible: bool, width: f64, saved: f64) -> f64 {
+    if visible && width > 0.0 { width } else { saved }
+}
+
+// The system can own the layer before it moves out of the inline tree.
+// Do not apply an inline resize during either stage of that handoff.
+pub fn inline_fit(attached: bool, handed_off: bool, sw: f64, sh: f64,
+                  x: f64, y: f64, w: f64, h: f64, mut out: [f64]) -> bool {
+    if !attached || handed_off || out.len() < 4 { return false }
+    if sw > 0.0 && sh > 0.0 {
+        panel_fit(sw,sh,x,y,w,h,mut out)
+    } else {
+        rect(mut out,0,x,y,w,h)
+    }
+    true
+}
+
+// Before the first decoded frame a new caption bridge needs a nonempty
+// canvas. A reusable AVPlayer layer keeps its last fitted rectangle.
+pub fn source_fit(fresh: bool, sw: f64, sh: f64, x: f64, y: f64, w: f64, h: f64, mut out: [f64]) -> bool {
+    if !fresh && !(sw > 0.0 && sh > 0.0) { return false }
+    inline_fit(true,false,sw,sh,x,y,w,h,mut out)
+}
+
+// Matches the attachment and release tables in player_presentation.
+// Releasing an old decoder depends on the existing surface, while attaching
+// either engine depends on whether a second window needs a video layer.
+pub fn decoder_slot(release: bool, active: bool, inline: bool, mini: bool) -> u64 {
+    if !release { return if mini { 1 } else { 0 } }
+    let base: u64 = if inline { 2 } else { 0 }
+    if active { base+1 } else { base }
+}

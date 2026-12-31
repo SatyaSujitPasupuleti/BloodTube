@@ -1,0 +1,52 @@
+namespace tubecore
+
+test "station paging reshuffles exactly once and stops after exhausting failures" {
+    assert change_station(true,true,true) is .Keep
+    assert change_station(true,false,true) is .Defer
+    assert change_station(false,true,false) is .Start
+    assert station_step(false,0,false,0,0) is .Ignore
+    assert station_step(true,1,true,2,2) is .Lost
+    assert station_step(true,0,false,0,0) is .Lost
+    match station_step(true,1,false,2,2) {
+        .Play(slot,failures,shuffle) => { assert slot == 0 && failures == 0 && shuffle }
+        _ => { assert false }
+    }
+}
+
+test "guide shortcuts yield to text fields and modified key chords" {
+    assert guide_command(.Accept,4,5,true,false,false) is .Open
+    assert guide_command(.Accept,4,5,true,true,false) is .Pass
+    assert guide_command(.Down,4,5,true,false,true) is .Pass
+    assert guide_command(.Down,4,0,true,false,false) is .Pass
+    match guide_command(.Previous,4,5,true,false,false) {
+        .Move(row,column) => { assert row == -4 && column == 0 }
+        _ => { assert false }
+    }
+}
+
+test "quality switches preserve position and do not retry a failed direct open" {
+    assert stream_change(2160,false,false,false,false,false) is .Direct
+    assert stream_change(2160,false,false,false,false,true) is .ConfigureItem
+    assert stream_change(2160,true,false,true,true,false) is .ReplaceItem
+    assert stream_change(720,false,true,true,false,false) is .ResumeAdaptive
+    assert stream_change(720,false,false,true,false,false) is .ConfigureItem
+    assert stream_change(720,false,false,true,true,false) is .ReplaceItem
+}
+
+test "guide routes clicks, page buttons and keys through the same focus model" {
+    let context = GuideContext { row: 0, column: 1, capacity: 2, section: 5,
+        browsing: true, sheet: false, preview: true, editing: false, modified: false }
+    let sizes: [i64; 3] = [3,0,1]
+    assert guide_response(.Key(.Down),context,sizes) is .Consume
+    assert guide_response(.Cell(1),context,sizes) is .Play
+    assert guide_response(.Cell(7),context,sizes) is .Consume
+    match guide_response(.Page(1),context,sizes) {
+        .Select(row,column) => { assert row == 2 && column == 0 }
+        _ => assert false
+    }
+    context.sheet = true
+    assert guide_response(.Key(.Accept),context,sizes) is .Pass
+    context.sheet = false
+    context.browsing = false
+    assert guide_response(.Key(.Right),context,sizes) is .Pass
+}

@@ -1,0 +1,134 @@
+namespace tubecore
+
+test "revealing a hidden overlay consumes the first click without activating invisible controls" {
+    let input = PointerInput {
+        cinema: true, live: false, concealed: true, video: true,
+        bar: true, bar_visible: false, pressed: true, clicks: 2
+    }
+    let blocked = pointer_action(input)
+    assert blocked.reveal && blocked.consume && !blocked.expand
+    input.bar = false
+    assert pointer_action(input).expand
+    input.pressed = false
+    assert !pointer_action(input).consume
+    assert overlay_action(false,false,true,false,10.0,false) is .Stay
+    assert overlay_action(true,false,true,false,3.0,false) is .HideCinema
+    assert overlay_action(true,false,true,true,3.0,true) is .ShowCinema
+    assert overlay_action(false,true,true,false,3.0,false) is .HideReceiver
+    assert overlay_action(false,true,false,false,3.0,true) is .ShowReceiver
+}
+
+test "fullscreen and live controls transition without inheriting a hidden transport" {
+    let state = OverlayInput { cinema: false, live: true, playing: true, pinned: false,
+                               idle: 3.0, hidden: false, faded: false }
+    let idle = overlay_view(.Tick,state)
+    assert !idle.changeChrome && idle.fade == 0.22 && idle.alpha == 0.0
+    state.faded = true
+    let reveal = overlay_view(.Activity,state)
+    assert reveal.fade == 0.10 && reveal.alpha == 1.0
+    state.cinema = true
+    let layout = overlay_view(.Layout,state)
+    assert layout.changeChrome && !layout.hideShades && !layout.hideChrome && layout.alpha == 1.0
+    assert overlay_view(.Tick,state).hideChrome
+    state.hidden = true
+    assert overlay_view(.Activity,state).changeChrome && !overlay_view(.Activity,state).hideChrome
+    state.cinema = false
+    assert overlay_view(.Layout,state).hideShades
+}
+
+test "entering fullscreen while browsing waits for the player to be presented" {
+    let browser = cinema_view(.WindowEntered,true,true)
+    assert !browser.enabled && !browser.closeDetails && !browser.clearFocus && !browser.bare
+    let movie = cinema_view(.Present,true,true)
+    assert movie.enabled && movie.closeDetails && movie.clearFocus && movie.bare
+    assert !cinema_view(.Dismiss,true,false).enabled
+    assert !cinema_view(.Present,false,false).bare
+    assert cinema_view(.WindowEntered,false,false).enabled
+}
+
+test "system shortcuts wake fullscreen controls without toggling playback" {
+    let focus = Focus { cinema: true, ready: true }
+    let key = player_key(.Space,focus,true)
+    assert key.reveal && key.action is .Pass
+    assert player_key(.Space,focus,false).action is .Toggle
+    assert player_key(.Unknown,focus,false).action is .Pass
+    assert !player_key(.Unknown,Focus {},true).reveal
+}
+
+test "fullscreen click suppression ignores a faded receiver after switching surfaces" {
+    let event = PointerInput { cinema: true, live: true, bar: true, bar_visible: true,
+                               video: true, pressed: true, clicks: 1 }
+    assert !player_pointer(event,false,true).consume
+    assert player_pointer(event,true,false).consume
+    event.cinema = false
+    assert player_pointer(event,false,true).consume
+}
+
+test "overlay ticks preserve the browser and keep ended or inspected videos visible" {
+    let input = OverlayInput { cinema: true, live: false, playing: true, pinned: false,
+                               idle: 4.0, hidden: false, faded: false }
+    assert overlay_view(.Tick,input).hideChrome
+    input.browsing = true
+    assert !overlay_view(.Tick,input).changeChrome
+    input.browsing = false
+    input.hidden = true
+    input.ended = true
+    assert overlay_view(.Tick,input).changeChrome
+    input.ended = false
+    input.inspecting = true
+    assert overlay_view(.Tick,input).changeChrome
+    input.inspecting = false
+    input.started = false
+    assert overlay_view(.Tick,input).changeChrome
+}
+
+test "window input routes arrows by surface and blocks shortcuts under a sheet" {
+    let context = GuideContext { row: 0, column: 0, capacity: 2, section: 5,
+        browsing: true, sheet: false, preview: true, editing: false, modified: false }
+    let focus = Focus { cinema: true, live: true, ready: true }
+    let sizes = [3i64,2]
+    let navigation = window_input(.Key(.Down),.PreviousChannel,context,focus,sizes)
+    assert !navigation.reveal
+    match navigation.action {
+        .Select(y,x) => { assert y == 1 && x == 0 }
+        _ => assert false
+    }
+    let click = window_input(.Cell(0),.Unknown,context,focus,sizes)
+    assert click.blur && click.action is .Play
+    context.browsing = false
+    let tune = window_input(.Key(.Down),.PreviousChannel,context,focus,sizes)
+    assert tune.reveal
+    match tune.action {
+        .Channel(delta) => assert delta == -1
+        _ => assert false
+    }
+    context.sheet = true
+    let blocked = window_input(.Key(.Other),.Space,context,focus,sizes)
+    assert !blocked.reveal && blocked.action is .Pass
+    context.sheet = false
+    context.modified = true
+    let chord = window_input(.Key(.Other),.Space,context,focus,sizes)
+    assert chord.reveal && chord.action is .Pass
+    context.modified = false
+    focus.repeating = true
+    assert window_input(.Key(.Other),.Fullscreen,context,focus,sizes).action is .Consume
+    focus.editing = true
+    assert window_input(.Key(.Other),.Space,context,focus,sizes).action is .Pass
+}
+
+test "receiver fade and fullscreen changes share a single activity clock" {
+    let sample = OverlayInput { live: true, cinema: false, hidden: false, faded: false,
+        idle: 0.0, playing: true, pinned: false }
+    let faded = display_update(.Tick,DisplayState {},3.0,false,sample)
+    assert faded.state.faded && faded.state.last == 0.0 && !faded.layout
+    let entered = display_update(.Layout(.WindowEntered),faded.state,4.0,true,sample)
+    assert entered.layout && entered.state.cinema && !entered.state.faded
+    assert entered.closeDetails && entered.clearFocus && entered.state.last == 4.0
+    let tick = display_update(.Tick,entered.state,6.6,true,sample)
+    assert tick.overlay.hideChrome && tick.state.last == 4.0
+    sample.hidden = true
+    let wake = display_update(.Activity,tick.state,7.0,true,sample)
+    assert wake.state.last == 7.0 && wake.overlay.changeChrome && !wake.overlay.hideChrome
+    let exit = display_update(.Layout(.Dismiss),wake.state,8.0,false,sample)
+    assert !exit.state.cinema && exit.overlay.hideShades && exit.state.last == 8.0
+}

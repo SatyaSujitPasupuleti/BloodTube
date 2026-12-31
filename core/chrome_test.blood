@@ -1,0 +1,122 @@
+namespace tubecore
+
+test "player chrome keeps transport and footer attached to the bottom edge" {
+    let commands: [f64; 100] = [0.0; 100]
+    assert chrome(900.0,640.0,0,mut commands) == 9
+    assert commands[81] == 328.0
+    assert chrome(900.0,640.0,2,mut commands) == 6
+    assert commands[32] == 500.0 && commands[52] == 558.0
+    assert chrome(1200.0,900.0,3,mut commands) == 7
+    assert commands[33] == 514.0 && commands[62] == 818.0
+}
+
+test "controls distinguish pressed tabs, selected favorites and disabled buttons" {
+    let buf: [f64; 40] = [0.0; 40]
+    assert key_style(90.0,55.0,.Tab,false,true,false,true,mut buf) == 4
+    assert buf[6] == 0.24
+    assert key_style(40.0,40.0,.Favorite,false,false,true,true,mut buf) == 1
+    assert buf[7] == 1.0
+    assert key_style(80.0,40.0,.Button,false,false,false,false,mut buf) == 3
+    assert buf[27] == 0.48
+}
+
+test "row layout separates author and favorite hit areas and paginates the guide" {
+    let frames: [f64; 176] = [0.0; 176]
+    tile_frames(960.0,600.0,100,false,mut frames)
+    assert frames[1] == 64.0 && frames[0]+frames[2] < frames[4]
+    assert frames[13] == 12.0 && frames[22] == 192.0 && frames[23] == 108.0
+    guide_frames(960.0,550.0,5,mut frames)
+    assert frames[80] == frames[64] && frames[84] == frames[68]
+    assert frames[80]+frames[82] < frames[84]
+}
+
+test "compact controls and guide caps use bounded paint buffers" {
+    let out: [f64; 70] = [0.0; 70]
+    assert guide_key(100.0,38.0,false,true,false,false,false,mut out) == 6
+    assert guide_key(100.0,38.0,true,false,false,false,false,mut out) == 0
+    assert transport_key(52.0,48.0,true,false,false,true,false,mut out) == 3
+    assert transport_key(52.0,48.0,true,false,true,true,false,mut out) == 1
+}
+
+test "shelf shadows, thumbnail rim and timeline respect native bounds" {
+    let buf: [f64;100] = [0.0;100]
+    assert chrome(800.0,30.0,4,mut buf) == 3 && buf[12] == 4.0 && buf[22] == 5.0
+    assert row_chrome(600.0,132.0,true,false,10.0,5.0,160.0,90.0,mut buf) == 3
+    assert buf[12] == 131.0 && buf[21] == 8.0 && buf[23] == 164.0
+    assert seek_chrome(5.0,10.0,120.0,20.0,false,false,40.0,10.0,100.0,mut buf) == 2
+    assert buf[13] == 40.0 && buf[2] == 18.0
+    assert seek_chrome(5.0,10.0,120.0,20.0,true,true,0.0,0.0,0.0,mut buf) == 1
+    assert buf[5] == 7.0
+}
+
+test "guide chrome respects output capacity, preview and pressed state" {
+    let small: [f64;40] = [0.0;40]
+    let large: [f64;530] = [0.0;530]
+    assert guide_board(940.0,550.0,178.0,mut small) == 0
+    assert guide_board(940.0,550.0,178.0,mut large) == 53
+    assert large[522] == 515.0 && large[501] == 809.0
+    assert guide_cell(210.0,72.0,true,false,false,false,false,mut small) == 2
+    assert guide_cell(210.0,72.0,false,true,false,false,true,mut small) == 4
+}
+
+test "guide play mark and focus leave the final caption slot intact" {
+    let out: [f64; 100] = [0.0; 100]
+    let n = guide_button(100.0,38.0,false,true,false,false,false,true,true,30.0,18.0,mut out)
+    assert n == 8 && out[60] == 17.0 && out[70] == 21.0
+    assert out[95] == 45.0 && out[97] == 10.0
+    assert guide_button(100.0,38.0,true,false,false,false,false,true,false,30.0,18.0,mut out) == 0
+    assert out[95] == 35.0
+}
+
+test "playback focus rings belong to full size transport keys only" {
+    let out: [f64; 40] = [0.0; 40]
+    assert playback_button(52.0,48.0,true,false,false,true,false,false,false,true,mut out) == 4
+    assert out[30] == 17.0 && out[35] == 6.0
+    assert playback_button(52.0,48.0,true,false,true,true,false,false,false,true,mut out) == 1
+    assert playback_button(52.0,48.0,false,true,false,true,false,true,false,true,mut out) == 1
+    assert out[6] == rgb(0x8fffd3)
+}
+
+test "long channel buttons leave the middle of each video row available for playback" {
+    let frames: [f64; 24] = [0.0; 24]
+    for width in [720.0f64,960.0,1200.0] {
+        tile_frames(width,620.0,100,false,mut frames)
+        assert frames[2] >= 72.0 && frames[0]+frames[2] <= width*0.5-8.0
+    }
+}
+
+test "Classic paint preserves system labels, grayscale alpha and packed RGB" {
+    assert classic_color(-1.0,1.0) is .White
+    assert classic_color(-9.0,1.0) is .Secondary
+    match classic_color(-1.0,0.3) {
+        .Gray(v,a) => { assert v == 1.0 && a == 0.3 }
+        _ => assert false
+    }
+    match classic_color(16711850.0,1.0) {
+        .RGB(r,g,b) => { assert r == 1.0 && g == 0.0 && b == 170.0/255.0 }
+        _ => assert false
+    }
+}
+
+test "fullscreen suppresses both headers while keeping the black picture surface" {
+    let c: [f64; 100] = [0.0; 100]
+    assert player_chrome(900.0,640.0,true,true,mut c) == 1
+    assert c[0] == 2.0 && c[3] == 900.0 && c[4] == 640.0 && c[6] == -2.0
+    assert player_chrome(900.0,640.0,false,false,mut c) == 7 && c[42] == 500.0
+    assert player_chrome(1200.0,900.0,false,true,mut c) == 8 && c[43] == 514.0
+}
+
+test "control style precedence keeps negative movement tags distinct from explicit roles" {
+    assert key_role(0,-1) is .Button && key_role(0,-2) is .Button
+    assert key_role(-1,2) is .Tab && key_role(-2,1) is .Topic
+    assert key_role(0,2) is .Favorite && key_role(4,1) is .DarkLink
+    assert key_role(0,1) is .Link && key_role(0,3) is .Details
+}
+
+test "symbol placement aligns a measured icon to the pixel grid" {
+    let icon: [f64;10] = [6.0,19.0,18.0,0.0,0.0,14.0,0.0,0.0,0.0,0.0]
+    let frame = [0.0f64;4]
+    assert listing_bounds(icon,13.0,12.0,mut frame)
+    assert frame[0] == 13.0 && frame[1] == 12.0 && frame[2] == 13.0 && frame[3] == 12.0
+    assert !listing_bounds(icon,0.0,0.0,mut frame)
+}

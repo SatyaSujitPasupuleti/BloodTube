@@ -1,0 +1,109 @@
+namespace tubecore
+
+// A new load invalidates the previous group even if the native player item
+// is reused. Only the current group can change the language preference.
+@derive(std.Json)
+pub struct AudioSession {
+    pub generation: u64 = 0
+    pub pending: bool = false
+    pub direct: bool = false
+    pub staged: bool = false
+    pub requested: str = ""
+    pub defaultEntry: bool = false
+    pub preferred: str = ""
+    pub tags: Vec<str> = []
+}
+
+@derive(std.Json)
+pub struct AudioEvent {
+    pub event: str
+    pub state: AudioSession = AudioSession {}
+    pub token: u64 = 0
+    pub tags: Vec<str> = []
+    pub names: Vec<str> = []
+    pub original: str = ""
+    pub available: bool = true
+    pub matches: bool = true
+    pub index: i64 = -1
+}
+
+@derive(std.Json)
+pub struct AudioUpdate {
+    pub state: AudioSession
+    pub menus: Vec<Options> = []
+    pub commands: Vec<str> = []
+    pub select: i64 = -1
+    pub accepted: bool = false
+}
+
+pub fn audio_step(input: AudioEvent) -> AudioUpdate {
+    let result = AudioUpdate { state: input.state.clone() }
+    let event = input.event
+    if event == "stage" {
+        if !input.state.direct || input.state.staged || input.index < 0 { return result }
+        let slot = input.index - (if input.state.defaultEntry { 1 } else { 0 })
+        if slot >= input.state.tags.len().to_i64() { return result }
+        result.state.requested = if slot < 0 { "" } else { input.state.tags[slot.to_u64()].clone() }
+        result.state.staged = true
+        result.accepted = true
+        return result
+    }
+    if event == "commit" {
+        if !input.state.direct || !input.state.staged { return result }
+        result.state.preferred = input.state.requested.clone()
+        result.state.staged = false
+        result.state.requested = ""
+        result.accepted = true
+        return result
+    }
+    if event == "choose" {
+        if input.state.pending || input.state.direct || !input.matches || input.index < 0 ||
+            input.index.to_u64() >= input.state.tags.len() { return result }
+        result.state.preferred = input.state.tags[input.index.to_u64()].clone()
+        result.select = input.index
+        result.commands.push("select")
+        result.accepted = true
+        return result
+    }
+    if event == "loaded" {
+        if !input.matches || !input.state.pending || input.token != input.state.generation { return result }
+        result.state.pending = false
+        result.accepted = true
+        // The load already installed the disabled menu. A failure has no
+        // playable handles and cannot overwrite the last working preference.
+        if !input.available { return result }
+    } else if event == "load" || event == "reset" || event == "direct" {
+        result.state = AudioSession { generation: input.state.generation+1,
+            pending: event == "load" && input.available, direct: event == "direct",
+            preferred: if event == "reset" { "" } else { input.state.preferred.clone() } }
+        result.commands.push("unbind")
+        if event == "reset" { result.commands.push("clearMedia") }
+    } else { return result }
+    result.commands.push("menu")
+    if result.state.pending { result.commands.push("discover") }
+    let menu = audio_menu(AudioMenu {
+        tags: input.tags.clone(), names: input.names.clone(), original: input.original.clone(),
+        preferred: result.state.preferred.clone()
+    },result.state.direct)
+    if menu.enabled {
+        result.state.tags = input.tags.clone()
+        if result.state.direct {
+            result.state.defaultEntry = menu.language.is_empty()
+        } else {
+            result.commands.push("bind")
+            result.select = menu.selected
+            if result.select >= 0 { result.commands.push("select") }
+            result.commands.push("sync")
+        }
+    }
+    result.accepted = true
+    result.menus.push(menu)
+    result
+}
+
+// A pending HLS selection has no checkmark. Never infer playback from
+// menu position, the requested language or an out-of-range media handle.
+pub fn audio_checkmark(active: i64, count: i64, displayed: i64) -> i64 {
+    let actual = if active >= 0 && active < count { active } else { -1 }
+    if actual == displayed { -2 } else { actual }
+}

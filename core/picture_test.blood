@@ -1,0 +1,91 @@
+namespace tubecore
+
+test "restoring picture preserves the stream while closing from browse stops it" {
+    let request = picture_update(PictureState {},.Requested,false)
+    assert request.state.floating && !request.state.starting
+    let waiting = picture_update(request.state,.Waiting,false)
+    assert waiting.state.starting && !waiting.browse
+    let started = picture_update(waiting.state,.Started,false)
+    assert started.browse && !started.state.starting
+    assert !picture_update(started.state,.Started,true).browse
+    let restored = picture_update(started.state,.Restore,true)
+    assert restored.state.restoring && restored.state.floating
+    let ended = picture_update(restored.state,.Ended,true)
+    assert !ended.stop && !ended.state.restoring && !ended.state.floating
+    assert picture_update(started.state,.Ended,true).stop
+    assert !picture_update(started.state,.Ended,false).stop
+    assert !picture_update(waiting.state,.Failed,false).state.floating
+}
+
+test "fullscreen requests respect browsing and recover an interrupted window transition" {
+    assert expand_action(true,true,false) is .Ignore
+    assert expand_action(false,true,false) is .LeaveCinema
+    assert expand_action(false,true,true) is .ToggleWindow
+    assert expand_action(false,false,false) is .ToggleWindow
+}
+
+test "visibility transitions overlap without prematurely permitting playback" {
+    let mask = visibility(visibility(0,.Minimize),.Hide)
+    mask = visibility(mask,.Show)
+    assert !playback_allowed(mask,true,true,false,false,false)
+    assert playback_allowed(mask,false,false,true,true,false)
+    assert playback_allowed(mask,false,false,true,false,true)
+    mask = visibility(visibility(mask,.Resign),.Restore)
+    assert !playback_allowed(mask,true,true,false,false,false)
+    assert playback_allowed(visibility(mask,.Activate),true,true,false,false,false)
+    assert !playback_allowed(0,true,true,true,false,false)
+}
+
+test "PiP watchdog cannot tear down a replacement controller or an active player" {
+    let p = PictureProbe {
+        generation: 4, token: 4, matches: true, waiting: true, active: false, possible: true,
+        direct: true, decoded: false, captioned: false, canvas: false, remaining: 10, watchdog: false
+    }
+    let retry = picture_probe(p)
+    assert retry.action is .Retry && retry.remaining == 9 && retry.delay == 80
+    p.decoded = true
+    assert picture_probe(p).action is .Start && picture_probe(p).delay == 2000
+    p.direct = false
+    p.captioned = true
+    assert picture_probe(p).action is .Retry
+    p.canvas = true
+    assert picture_probe(p).action is .Start
+    p.watchdog = true
+    assert picture_probe(p).action is .Timeout
+    p.active = true
+    assert picture_probe(p).action is .Ignore
+    p.active = false
+    p.matches = false
+    assert picture_probe(p).action is .Ignore
+    p.matches = true
+    p.generation = 5
+    assert picture_probe(p).action is .Ignore
+}
+
+test "only the latest playback request is consumed once when picture closes" {
+    let initial = PendingNavigation {}
+    let video = picture_navigation(initial,.Video,0,true)
+    assert video.effect is .StopPicture
+    let channel = picture_navigation(video.pending,.Channel(0),7,true)
+    let result = picture_navigation(channel.pending,.Closed,7,true)
+    match result.effect {
+        .Tune(index) => assert index == 0
+        _ => assert false
+    }
+    assert picture_navigation(result.pending,.Closed,7,true).effect is .None
+    assert picture_navigation(channel.pending,.Closed,0,true).effect is .None
+    let newer = picture_navigation(channel.pending,.Video,7,true)
+    assert picture_navigation(newer.pending,.Closed,7,true).effect is .Play
+    let cancelled = picture_navigation(newer.pending,.Cancel,7,true)
+    assert picture_navigation(cancelled.pending,.Closed,7,true).effect is .None
+}
+
+test "search defers focus until browsing even when leaving stops the current player" {
+    let request = picture_navigation(PendingNavigation {},.Search,3,false)
+    assert request.effect is .Browse
+    let stopped = picture_navigation(request.pending,.Cancel,3,false)
+    let visible = picture_navigation(stopped.pending,.BrowserVisible,3,true)
+    assert visible.effect is .Focus
+    assert picture_navigation(visible.pending,.BrowserVisible,3,true).effect is .None
+    assert picture_navigation(visible.pending,.Search,3,true).effect is .Focus
+}

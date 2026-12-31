@@ -1,0 +1,78 @@
+namespace tubecore
+
+pub enum TuneAction { Keep, Defer, Start }
+pub fn change_station(active: bool, same: bool, in_picture: bool) -> TuneAction {
+    if active && same { return .Keep }
+    if in_picture { .Defer } else { .Start }
+}
+
+pub enum StationStep { Ignore, Lost, Play(i64, i64, bool) }
+pub fn station_step(active: bool, previous: i64, failed: bool, slot: i64, count: i64) -> StationStep {
+    if !active { return .Ignore }
+    let failures = station_failures(previous,failed,count)
+    if failures < 0 || slot < 0 { return .Lost }
+    if slot >= count { .Play(0,failures,true) } else { .Play(slot,failures,false) }
+}
+
+pub enum GuideCommand { Pass, Open, Move(i64, i64) }
+pub enum GuideInput { Left, Right, Down, Up, Next, Previous, Accept, Other }
+pub fn guide_command(key: GuideInput, capacity: i64, section: i64, available: bool,
+                     editing: bool, modified: bool) -> GuideCommand {
+    if section != 5 || !available || editing || modified { return .Pass }
+    match key {
+        .Left => .Move(0,-1)
+        .Right => .Move(0,1)
+        .Down => .Move(1,0)
+        .Up => .Move(-1,0)
+        .Next => .Move(capacity,0)
+        .Previous => .Move(-capacity,0)
+        .Accept => .Open
+        .Other => .Pass
+    }
+}
+
+// Decide on the decoder before constructing a native player. A failed
+// direct open gets a single adaptive fallback, never another direct attempt.
+pub enum StreamChange { Direct, ResumeAdaptive, ReplaceItem, ConfigureItem }
+pub fn stream_change(height: i64, picture: bool, running_direct: bool, manual: bool,
+                     seekable: bool, direct_failed: bool) -> StreamChange {
+    if !direct_failed && direct(height,picture) { return .Direct }
+    if running_direct { return .ResumeAdaptive }
+    if manual && seekable { .ReplaceItem } else { .ConfigureItem }
+}
+
+pub enum GuideGesture { Key(GuideInput), Cell(i64), Page(i64), Step(i64,i64) }
+pub struct GuideContext {
+    pub row: i64
+    pub column: i64
+    pub capacity: i64
+    pub section: i64
+    pub browsing: bool
+    pub sheet: bool
+    pub preview: bool
+    pub editing: bool
+    pub modified: bool
+}
+
+pub enum GuideResponse { Pass, Consume, Play, Select(i64,i64) }
+
+pub fn guide_response(gesture: GuideGesture, context: GuideContext, counts: [i64]) -> GuideResponse {
+    let focus = match gesture {
+        .Key(key) => {
+            let available = context.browsing && !context.sheet && context.preview
+            match guide_command(key,context.capacity,context.section,available,context.editing,context.modified) {
+                .Pass => return .Pass
+                .Open => return .Play
+                .Move(y,x) => guide_focus(context.row,context.column,y,x,-1,counts)
+            }
+        }
+        .Page(direction) => guide_focus(context.row,context.column,direction*context.capacity,0,-1,counts)
+        .Step(y,x) => guide_focus(context.row,context.column,y,x,-1,counts)
+        .Cell(tag) => guide_focus(context.row,context.column,0,0,tag,counts)
+    }
+    match focus {
+        .Ignore => .Consume
+        .Play => .Play
+        .Select(row,column) => .Select(row,column)
+    }
+}

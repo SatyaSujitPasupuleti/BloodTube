@@ -1,0 +1,37 @@
+namespace tubedesktop
+
+pub fn main() {
+    provide { std.sys.Host, std.tasks.PoolTasks, ui.WindowHost, Player } {
+        let jobs: std.sync.Channel<tubecore.ShelfFetch> = std.sync.Channel.unbounded()
+        defer std.sync.Channel.release(move jobs)
+        let replies: std.sync.Channel<ShelfReply> = std.sync.Channel.unbounded()
+        defer std.sync.Channel.release(move replies)
+        let queries: std.sync.Channel<str> = std.sync.Channel.unbounded()
+        defer std.sync.Channel.release(move queries)
+        let results: std.sync.Channel<Reply> = std.sync.Channel.unbounded()
+        defer std.sync.Channel.release(move results)
+        let stations: std.sync.Channel<tubecore.ShelfFetch> = std.sync.Channel.unbounded()
+        defer std.sync.Channel.release(move stations)
+        let decks: std.sync.Channel<ShelfReply> = std.sync.Channel.unbounded()
+        defer std.sync.Channel.release(move decks)
+        let info: std.sync.Channel<InfoJob> = std.sync.Channel.unbounded()
+        defer std.sync.Channel.release(move info)
+        let documents: std.sync.Channel<InfoReply> = std.sync.Channel.unbounded()
+        defer std.sync.Channel.release(move documents)
+        scope {
+            let task = fork { shelf_worker(jobs, replies) }
+            let lookup = fork { worker(queries,results) }
+            let tuner = fork { shelf_worker(stations,decks) }
+            let inspector = fork { info_worker(info,documents) }
+            window(queries,results,jobs,replies,stations,decks,info,documents)
+            std.sync.Channel.close(info)
+            std.sync.Channel.close(stations)
+            std.sync.Channel.close(queries)
+            std.sync.Channel.close(jobs)
+            let _ = task.join()
+            let _ = lookup.join()
+            let _ = tuner.join()
+            let _ = inspector.join()
+        }
+    }
+}

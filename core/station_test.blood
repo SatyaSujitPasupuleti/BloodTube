@@ -1,0 +1,20 @@
+namespace tubecore
+
+test "guide reserves one slot per topic before filling remaining channels" {
+    let a = "UC0000000000000000000001"
+    let b = "UC0000000000000000000002"
+    let c = "UC0000000000000000000003"
+    let r = LineupRequest { groups: [[a.clone(),b],["",a.clone(),c]], used: [a], completed: 1, depth: 3 }
+    let early = lineup(r,false)
+    assert early.len() == 1 && early[0].group == 1 && early[0].row == 2
+    let final = lineup(r,true)
+    assert final.len() == 2 && final[1].row == 1 && final[1].group == 0
+}
+
+test "tuner rejects stale results and bounds the channel cache" {
+    assert tuner("Science",0).input == "ytsearch24:science explained"
+    assert tuner("Art",11).banner == "CH 12   /   Art"
+    assert tuned(true,0,1,5,24) is .Stale
+    assert tuned(true,1,1,5,24) is .Evict
+    assert tuned(true,1,1,0,24) is .NoSignal
+}

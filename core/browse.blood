@@ -1,0 +1,107 @@
+namespace tubecore
+
+// Video payloads remain in the platform's indexed arrays. The core owns the
+// request lifetime, completion bitmap and the Guide's pending channel lookups.
+@derive(std.Json)
+pub struct BrowseProgress {
+    pub channelID: str = ""
+    pub token: i64 = 0
+    pub tab: i64 = 0
+    pub depth: u64 = 0
+    pub terms: str = ""
+    pub creator: str = ""
+    pub url: str = ""
+    pub message: str = ""
+    pub preview: Vec<ShelfItem> = []
+    pub finished: Vec<bool> = []
+    pub channels: Vec<Vec<str>> = []
+    pub used: Vec<str> = []
+    pub pending: Vec<str> = []
+    pub topics: Vec<str> = []
+}
+
+@derive(std.Json)
+pub struct BrowseReply {
+    pub error: str = ""
+    pub progress: BrowseProgress
+    pub current: i64
+    pub token: i64
+    pub index: u64
+    pub count: u64 = 0
+    pub creators: Vec<Vec<str>> = []
+    pub channels: Vec<str> = []
+    pub shelves: Vec<str> = []
+}
+
+@derive(std.Json)
+pub struct BrowseUpdate {
+    pub commands: Vec<str> = []
+    pub index: u64 = 0
+    pub progress: BrowseProgress
+    pub accepted: bool = false
+    pub uploads: bool = false
+    pub showError: bool = false
+    pub feature: bool = false
+    pub stations: Vec<StationPick> = []
+}
+
+pub fn browse_reply(move reply: BrowseReply, station: bool) -> BrowseUpdate {
+    let result = BrowseUpdate { progress: reply.progress, index: reply.index }
+    let i = reply.index
+    if reply.token != reply.current || reply.token != result.progress.token { return result }
+    if station {
+        if i >= result.progress.used.len() { return result }
+        let key = result.progress.used[i].clone()
+        if !result.progress.pending.contains(key) { return result }
+        let remaining: Vec<str> = []
+        for id in result.progress.pending {
+            if id != key { remaining.push(id.clone()) }
+        }
+        result.progress.pending = remaining
+        result.accepted = true
+        result.commands = ["bind","programs","render"]
+        return result
+    }
+    if i >= result.progress.finished.len() || result.progress.finished[i] { return result }
+    let kind = complete(result.progress.tab,reply.token,reply.current,reply.count,!result.progress.preview.is_empty())
+    result.accepted = true
+    result.progress.finished[i] = true
+    result.uploads = kind is .Uploads
+    result.feature = kind is .First
+    if result.feature { result.progress.preview.push(ShelfItem { group: i, row: 0 }) }
+    result.showError = kind is .Empty || kind is .EmptyGuide
+    if kind is .Guide || kind is .EmptyGuide {
+        if i >= result.progress.channels.len() { result.accepted = false; return result }
+        // Keep each position aligned with the original video handle.
+        if !reply.creators.is_empty() {
+            reply.channels = []
+            for creator in reply.creators {
+                reply.channels.push(if creator.len() == 2 && creator[0] != "" { creator[1].clone() } else { "" })
+            }
+        }
+        result.progress.channels[i] = reply.channels
+        let request = LineupRequest {
+            groups: result.progress.channels.clone(), used: result.progress.used.clone(),
+            completed: i, depth: result.progress.depth
+        }
+        let stations = lineup(request,!result.progress.finished.contains(false))
+        for pick in stations {
+            result.stations.push(StationPick {
+                token: result.progress.token, index: result.progress.used.len(),
+                group: pick.group, row: pick.row, extract: pick.extract.clone()
+            })
+            let key = result.progress.channels[pick.group][pick.row].clone()
+            result.progress.used.push(key.clone())
+            result.progress.pending.push(key)
+            result.progress.topics.push(if pick.group < reply.shelves.len() { reply.shelves[pick.group].clone() } else { "" })
+        }
+    }
+    result.commands = ["bind"]
+    if result.uploads { result.commands.push("uploads") }
+    result.commands.push("results")
+    if result.showError { result.progress.message = reply.error }
+    if result.feature { result.commands.push("feature") }
+    if !result.stations.is_empty() { result.commands.push("stations") }
+    result.commands.push("render")
+    result
+}

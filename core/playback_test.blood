@@ -1,0 +1,108 @@
+namespace tubecore
+
+test "playback distinguishes user pause from failure and a stalled startup" {
+    let s = PlaybackSample { elapsed: 19.0, paused: true }
+    assert playback_tick(s) is .Hold
+    s.failed = true
+    assert playback_tick(s) is .Retry
+    s.started = true
+    assert playback_tick(s) is .Interrupted
+    s.live = true
+    assert playback_tick(s) is .Skip
+    s.allowed = false
+    assert playback_tick(s) is .Pause
+}
+
+test "direct fallback is only possible before the first frame" {
+    let s = PlaybackSample { direct: true, elapsed: 16.0 }
+    assert playback_tick(s) is .Wait
+    s.elapsed = 17.0
+    assert playback_tick(s) is .Fallback
+    s.frames = true
+    assert playback_tick(s) is .Ready
+    s.started = true
+    s.ended = true
+    assert playback_tick(s) is .Ready
+    s.live = true
+    assert playback_tick(s) is .Advance
+}
+
+test "native startup requires both a presentation size and a progressing clock" {
+    let s = PlaybackSample { position: 0.4 }
+    assert playback_tick(s) is .Wait
+    s.height = 1080
+    assert playback_tick(s) is .Ready
+    s.position = 0.39
+    assert playback_tick(s) is .Wait
+}
+
+test "station and regular queue boundaries" {
+    assert move_queue(0, 0, 1, true) is .Stay
+    assert move_queue(2, 3, 1, true) is .Reshuffle
+    assert move_queue(2, 3, 1, false) is .Beep
+    assert candidate(0, 1, false) is .Open
+    assert candidate(1, 1, false) is .Exhausted
+    assert candidate(1, 1, true) is .SkipStationItem
+    let enabled: [i64; 2] = [0; 2]
+    queue_buttons(-1, 2, false, mut enabled)
+    assert enabled[0] == 0 && enabled[1] == 0
+    queue_buttons(1, 2, true, mut enabled)
+    assert enabled[0] == 1 && enabled[1] == 1
+}
+
+test "player viewports keep TV rails outside the media and fullscreen covers the window" {
+    let frames: [f64; 104] = [0.0; 104]
+    window_layout(1200.0,720.0,6,true,false,false,mut frames)
+    assert frames[23] == 660.0 && frames[28] == 31.0 && frames[30] == 951.0
+    assert frames[60] == 1019.0 && frames[80] == 75.0
+    window_layout(1200.0,720.0,6,true,true,true,mut frames)
+    assert frames[28] == 0.0 && frames[30] == 1200.0 && frames[31] == 720.0
+    window_layout(940.0,550.0,6,false,false,true,mut frames)
+    assert frames[29] == 56.0 && frames[31] == 354.0 && frames[38] == 76.0
+}
+
+test "guide clamps navigation and pages by visible rows" {
+    let metrics: [f64; 8] = [0.0; 8]
+    guide_layout(940.0,430.0,5,mut metrics)
+    assert metrics[0] == 169.0 && metrics[1] == 2.0 && metrics[2] == 4.0
+    guide_layout(1400.0,1100.0,5,mut metrics)
+    assert metrics[0] == 272.0 && metrics[1] == 6.0 && metrics[2] == 0.0
+    assert guide_step(1,-3,6) == 0 && guide_step(5,1,6) == 5
+    assert guide_step(2,0,1) == 0
+}
+
+test "PiP does not start twice and never resumes a channel after leaving TV" {
+    assert leave(true,false,true,false,true,false) is .Stay
+    assert leave(false,true,false,false,true,false) is .StopTV
+    assert leave(false,true,true,false,true,false) is .Float
+    assert leave(false,false,false,false,false,false) is .StopVideo
+    assert start_picture(false,true,true,2) is .Ignore
+    assert start_picture(true,true,false,4) is .Retry
+    assert start_picture(true,true,false,3) is .Start
+    assert start_picture(true,false,false,0) is .Fail
+    assert handoff(true,true,1) is .DiscardChannel
+    assert handoff(false,true,0) is .Play
+    assert handoff(true,false,7) is .Tune
+}
+
+test "elapsed time uses total minutes and handles a missing stream clock" {
+    assert elapsed(-1,3601,true,true) == "0:00 / 60:01"
+    assert elapsed(64,0,true,false) == "LIVE"
+    assert elapsed(64,0,false,false) == "—:——"
+}
+
+test "a station exits on Browse but keeps the current video on explicit PiP" {
+    let surface = PlaybackSurface { system: true, supported: true, movie: true, player: false, ready: true }
+    let browse = departure(false,true,false,false,false,surface)
+    assert browse.destination is .Browser && !browse.end_station
+    let pip = departure(false,true,true,false,false,surface)
+    assert pip.end_station && pip.close_details
+    match pip.destination {
+        .Picture(renderer) => { assert renderer is .Movie }
+        _ => { assert false }
+    }
+    let busy = departure(true,true,true,false,false,surface)
+    assert busy.destination is .Stay && !busy.close_details && !busy.end_station
+    let inspector = departure(false,false,false,true,false,surface)
+    assert inspector.destination is .Stay && inspector.close_details
+}

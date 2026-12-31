@@ -1,0 +1,34 @@
+namespace music
+
+priv extern service Mac {
+    fn add(label: std.ffi.CStr, icon: std.ffi.CStr, path: std.ffi.CStr) = "route"
+    fn run(name: std.ffi.CStr, host: std.ffi.CStr, search: std.ffi.CStr) = "launch"
+}
+
+priv fn step(index: i64, count: i64, delta: i64) -> i64 {
+    let next = index + delta
+    if next < 0 || next >= count { -1 } else { next }
+}
+
+@export("step_index")
+pub fn advance(index: i64, count: i64, delta: i64) -> i64 {
+    step(index, count, delta)
+}
+
+pub fn main() {
+    provide { Mac } {
+    Mac.add(c"Home", c"house", c"/")
+    Mac.add(c"Explore", c"safari", c"/explore")
+    Mac.add(c"Library", c"music.note.list", c"/library")
+    Mac.add(c"Liked Music", c"heart", c"/playlist?list=LM")
+    Mac.add(c"History", c"clock", c"/history")
+    Mac.run(c"BloodMusic", c"music.youtube.com", c"/search?q=")
+    }
+}
+
+test "saved list boundaries" {
+    assert step(0, 0, 1) == -1
+    assert step(0, 3, -1) == -1
+    assert step(1, 3, 1) == 2
+    assert step(2, 3, 1) == -1
+}

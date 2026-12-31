@@ -1,0 +1,25 @@
+namespace tubedesktop
+
+// KeySurface uses packed sRGB values and the Classic white swatch.
+priv fn swatch(value: f64) -> ui.Color {
+    if value == -1.0 { return ui.Color.from_rgb(0xffffff,1.0) }
+    ui.Color.from_rgb(value.to_u64().to_u32(),1.0)
+}
+
+// The portable renderer supports a two-stop gradient. Preserve the outer
+// colors and rim, with the same foreground and corner radius as Classic.
+fn key_material(topic: bool, selected: bool) -> ui.Style {
+    let face = tubecore.key_surface(topic,selected,false)
+    let pressed = tubecore.key_surface(topic,!selected,true)
+    ui.Style {
+        radius: face.radius.to_f32()
+        border_w: 1.0
+        border: .Some(swatch(face.edge))
+        color: .Some(swatch(face.ink))
+        bg: .Some(swatch(face.bottom))
+        pressed_bg: .Some(swatch(pressed.top))
+        gradient: .Some(ui.Gradient {
+            from: swatch(face.top), to: swatch(face.bottom), vertical: true, rim_alpha: 0.5
+        })
+    }
+}

@@ -1,0 +1,77 @@
+namespace tubecore
+
+test "nonzero PiP origins keep equal borders and floating sizes respect screens" {
+    let out: [f64; 4] = [0.0; 4]
+    panel_fit(3840.0,2160.0,10.0,20.0,320.0,240.0,mut out)
+    assert out[0] == 10.0 && out[1] == 50.0 && out[3] == 180.0
+    panel_fit(0.0,0.0,0.0,0.0,320.0,240.0,mut out)
+    assert out[2] == 0.0
+    assert mini_size(1080.0,1920.0,1024.0,768.0,24.0,0.0,990.0,mut out)
+    assert out[2] == 405.0
+    assert !mini_size(1080.0,1920.0,1024.0,768.0,24.0,0.5625,0.0,mut out)
+    assert inspector_width(900.0) == 308.0 && inspector_width(1600.0) == 410.0
+}
+
+test "mini panel respects negative monitor origins and clamps the decorated frame" {
+    let output: [f64;2] = [0.0;2]
+    mini_origin(-1280.0,-200.0,1280.0,900.0,320.0,215.0,false,0.0,0.0,mut output)
+    assert output[0] == -340.0 && output[1] == -180.0
+    mini_origin(-1280.0,-200.0,1280.0,900.0,320.0,215.0,true,90.0,690.0,mut output)
+    assert output[0] == -320.0 && output[1] == 485.0
+    mini_origin(0.0,0.0,200.0,110.0,320.0,215.0,true,5.0,8.0,mut output)
+    assert output[0] == 0.0 && output[1] == 0.0
+}
+
+test "a clipped backing layer requires repair even when its visible frame appears aligned" {
+    let t: [f64;3] = [0.0;3]
+    assert !panel_adjust(true,0.8,-0.7,0.0,0.0,3840.0,10.0,20.0,320.0,180.0,0.5,0.5,mut t)
+    assert panel_adjust(false,0.0,0.0,0.0,0.0,3840.0,10.0,20.0,320.0,180.0,0.5,0.5,mut t)
+    assert t[0] == 1.0/12.0 && t[1] == 170.0 && t[2] == 110.0
+    assert panel_adjust(true,0.0,0.0,-1.0,0.0,1920.0,-10.0,0.0,640.0,360.0,0.0,1.0,mut t)
+    assert t[1] == -10.0 && t[2] == 360.0
+    assert !panel_adjust(false,0.0,0.0,0.0,0.0,0.0,0.0,0.0,640.0,360.0,0.0,1.0,mut t)
+}
+
+test "deck and floating toolbar present the next playback action" {
+    let player = player_presentation()
+    assert player.faces[0][0].title == "Pause" && player.faces[0][1].title == "Mute"
+    assert player.faces[1][0].symbol == "play.fill" && !player.faces[1][1].alternate
+    assert !player.faces[2][0].alternate && player.faces[2][1].title == "Unmute"
+    for face in player.faces[3] {
+        assert face.alternate && (face.action == "play" || face.action == "mute")
+    }
+}
+
+test "stored playback and feed preferences keep their Classic keys" {
+    let keys = (WindowDefaults {}).keys
+    assert keys.picture == "SystemPictureInPicture" && keys.width == "FloatingWidth"
+    assert keys.quality == "QualityLimit" && keys.captions == "SubtitleTrack"
+    assert keys.channels == "TVChannels" && keys.topics == "HomeTopics"
+}
+
+test "only the attached inline renderer accepts a resize during PiP handoff" {
+    let frame: [f64;4] = [0.0;4]
+    assert inline_fit(true,false,0.0,0.0,9.0,5.0,320.0,240.0,mut frame)
+    assert frame[1] == 5.0 && frame[3] == 240.0
+    assert inline_fit(true,false,3840.0,2160.0,9.0,5.0,320.0,240.0,mut frame)
+    assert frame[0] == 9.0 && frame[1] == 35.0 && frame[3] == 180.0
+    assert !inline_fit(true,true,3840.0,2160.0,0.0,0.0,1200.0,800.0,mut frame)
+    assert !inline_fit(false,false,1920.0,1080.0,0.0,0.0,800.0,600.0,mut frame)
+    assert frame[1] == 35.0 && frame[3] == 180.0
+}
+
+test "floating minimum and preferred sizes stay on the same portrait aspect" {
+    let sizes: [f64;5] = [0.0;5]
+    assert mini_size(1080.0,1920.0,1024.0,768.0,24.0,0.0,990.0,mut sizes)
+    assert sizes[3]*sizes[0] == sizes[1] && sizes[4] == 720.0
+}
+
+test "PiP retains the existing source during metadata gaps and seeds a new bridge" {
+    let box = [0.0f64;4]
+    assert source_fit(false,1080.0,1920.0,0.0,0.0,320.0,180.0,mut box)
+    assert box[2] == 101.25 && box[3] == 180.0
+    assert !source_fit(false,0.0,1920.0,0.0,0.0,320.0,180.0,mut box)
+    assert box[2] == 101.25
+    assert source_fit(true,0.0,0.0,0.0,0.0,320.0,180.0,mut box)
+    assert box[2] == 320.0 && box[3] == 180.0
+}

@@ -1,0 +1,87 @@
+namespace tubecore
+
+// Native result arrays are referenced only by history handle. The visible
+// page and its in-flight requests always share a single progress snapshot.
+@derive(std.Json)
+pub struct PageEvent {
+    pub action: str
+    pub target: i64
+    pub current: i64 = 0
+    pub history: BrowserHistory = BrowserHistory {}
+    pub progress: BrowseProgress = BrowseProgress {}
+    pub capture: bool = false
+    pub populated: bool = false
+    pub offset: f64 = 0.0
+    pub limit: u64 = 16
+    pub queries: Vec<str> = []
+    pub search: str = ""
+    pub channelID: str = ""
+    pub channelName: str = ""
+}
+
+@derive(std.Json)
+pub struct PageTransition {
+    pub snapshot: HistoryUpdate
+    pub page: Vec<BrowsePlan> = []
+}
+
+pub fn page_transition(move e: PageEvent) -> PageTransition {
+    let previous = e.progress
+    let visit = Visit {
+        channelID: previous.channelID.clone(), tab: previous.tab, target: e.target, populated: e.populated, query: previous.terms.clone(),
+        creator: previous.creator.clone(), url: previous.url.clone(), message: previous.message.clone(),
+        offset: e.offset, depth: e.history.pages.len()
+    }
+    let snapshot = history_update(HistoryEvent {
+        current: e.current, history: e.history, action: e.action.clone(), capture: e.capture,
+        preview: previous.preview, finished: previous.finished.clone(), visit
+    },true)
+    let result = PageTransition { snapshot }
+    let creator = if e.channelID.is_empty() { previous.creator } else { e.channelName }
+    let request = BrowseRequest {
+        current: e.current, tab: e.target, limit: e.limit, queries: e.queries,
+        search: e.search, terms: previous.terms, channel: previous.url, channelID: e.channelID,
+        creator
+    }
+    if e.action == "load" {
+        result.page.push(browse(request))
+        return result
+    }
+    if result.snapshot.restore.is_empty() { return result }
+    let entry = result.snapshot.restore[0]
+    let state = entry.page
+    if state.plan.reload {
+        // Reissue unfinished requests without capturing the departing page again.
+        request.tab = state.section
+        if !state.plan.live {
+            request.search = state.search.clone()
+            request.terms = state.terms.clone()
+            request.creator = state.creator.clone()
+            request.channel = state.url.clone()
+            request.channelID = state.channelID.clone()
+        }
+        result.page.push(browse(request))
+        return result
+    }
+    let page = BrowsePlan {
+        selected: state.plan.selected, library: state.plan.library.clone(), searchText: state.search.clone(),
+        progress: BrowseProgress {
+            channelID: state.channelID.clone(), tab: state.section, token: result.snapshot.request, depth: e.limit,
+            terms: state.terms.clone(), creator: state.creator.clone(), url: state.url.clone(),
+            message: state.message.clone(), preview: entry.preview.clone(), finished: entry.finished.clone()
+        }
+    }
+    for op in result.snapshot.commands {
+        match op {
+            "bind" => {
+                page.commands.push("bind")
+                page.commands.push(if state.channelID.is_empty() { "clearCover" } else { "cover" })
+                page.commands.push("handles")
+            }
+            "library" => page.commands.push("refresh")
+            _ => page.commands.push(op.clone())
+        }
+    }
+    result.page.push(page)
+    result
+}

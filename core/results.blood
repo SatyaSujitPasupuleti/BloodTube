@@ -1,0 +1,112 @@
+namespace tubecore
+
+// Both the full metadata reader and the lightweight desktop list accept
+// exactly the same video identities, even in mixed diagnostic output.
+priv fn result_row(line: str) -> Option<std.json.Value> {
+    let row = std.json.Value.parse(line) ?? return .None
+    if !video_id(std.bytes.of_str(field(row,"id"))) { return .None }
+    .Some(move row)
+}
+
+pub fn search_video(line: str) -> Option<RowSource> {
+    let row = result_row(line) ?? return .None
+    let video = display_row(row)
+    if video.title.is_empty() { video.title = "Untitled" }
+    .Some(move video)
+}
+
+// The extractor writes one object per line. Keep unknown fields and exact
+// number representations for the decoder and ignore diagnostic lines.
+priv fn read_results(input: [u8], expected: str, collect: bool, mut creators: Vec<Vec<str>>) -> str {
+    let lines = std.text.from_utf8_slice(input) ?? return "[]"
+    let result = "["
+    for line in lines.split("\n") {
+        let row = result_row(line) ?? continue
+        if !expected.is_empty() {
+            if field(row,"id") == expected { return line.clone() }
+            continue
+        }
+        if collect { creators.push([field(row,"channel"),field(row,"channel_id")]) }
+        if result.len() > 1 { result.push(",") }
+        result.push(line)
+    }
+    result.push("]")
+    result
+}
+
+pub fn extractor_results(input: [u8]) -> str {
+    let creators: Vec<Vec<str>> = []
+    read_results(input,"",false,mut creators)
+}
+
+// A watch request binds exactly one matching video. A shelf preserves order
+// and emits a creator pair per accepted row, including incomplete handles.
+pub fn extractor_reply(input: [u8], expected: str, collect: bool, launched: bool) -> str {
+    let creators: Vec<Vec<str>> = []
+    let rows = if launched { read_results(input,expected,collect,mut creators) } else { "[]" }
+    let result = if launched { "{\"message\":\"failure\"" } else { "{\"message\":\"unavailable\"" }
+    if !expected.is_empty() && rows != "[]" {
+        result.push(",\"video\":")
+        result.push(rows)
+        result.push(",\"items\":[]")
+    } else {
+        result.push(",\"items\":")
+        result.push(rows)
+    }
+    result.push(",\"creators\":")
+    result.push(std.json.encode(creators))
+    result.push("}")
+    result
+}
+
+priv fn channel_upload(row: std.json.Value, creator: str, channel: str) -> str {
+    let result = "{\"channel\":"
+    result.push(std.json.encode(creator))
+    result.push(",\"channel_id\":")
+    result.push(std.json.encode(channel))
+    match row {
+        .Object { keys, values } => {
+            let i: u64 = 0
+            while i < keys.len() {
+                let key = keys.get(i)
+                if key != "channel" && key != "channel_id" {
+                    result.push(",")
+                    result.push(std.json.encode(key))
+                    result.push(":")
+                    result.push(values.get(i).encode())
+                }
+                i += 1
+            }
+        }
+        _ => {}
+    }
+    result.push("}")
+    result
+}
+
+// Guide slots include the initial pick. Upload pages use every result in
+// service order. Both inherit the selected creator's identity.
+pub fn upload_results(input: [u8], guide: bool) -> str {
+    let root = std.json.Value.parse_bytes(input) ?? return "[]"
+    let pick = root.get_view("pick") ?? return "[]"
+    let rows = root.get_view("uploads") ?? return "[]"
+    let creator = field(pick,"channel")
+    let channel = field(pick,"channel_id")
+    let result = "["
+    let order: Vec<u64> = []
+    if guide {
+        result.push(pick.encode())
+        order = program_indices(rows,field(pick,"id"),channel)
+    } else {
+        let i: u64 = 0
+        while i < rows.len() { order.push(i); i += 1 }
+    }
+    for index in order {
+        let row = rows.at_view(index) ?? continue
+        if !row.is_object() { continue }
+        if result.len() > 1 { result.push(",") }
+        result.push(channel_upload(row,creator,channel))
+    }
+    result.push("]")
+    result
+}

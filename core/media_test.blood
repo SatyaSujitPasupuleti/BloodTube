@@ -1,0 +1,68 @@
+namespace tubecore
+
+test "a shared audio rendition enables the master and preserves peak bitrate" {
+    let data: Vec<Format> = [
+        Format { url: 1, height: 360, video: "avc1", audio: "mp4a", ext: "mp4" },
+        Format { manifest: 2, height: 720, video: "avc1", audio: "none" },
+        Format { manifest: 2, height: 1080, video: "avc1", audio: "none", rate: 3000.0 }
+    ]
+    assert media(data,false).streams.len() == 1
+    data.push(Format { manifest: 2, video: "none", audio: "mp4a" })
+    let plan = media(data,false)
+    assert plan.streams.len() == 2 && plan.streams[0].url == 2
+    assert plan.streams[0].levels.len() == 2
+    assert plan.streams[0].levels[0].height == 1080
+    assert plan.streams[0].levels[0].bufferSeconds == 3.0
+    assert plan.streams[0].levels[1].bufferSeconds == 6.0
+    assert plan.streams[0].levels[0].peak == 3210000.0
+}
+
+test "4K requires audio and decoder support, dubs prefer non-compressed AAC" {
+    let data: Vec<Format> = [
+        Format { url: 1, height: 720, video: "avc1", audio: "mp4a", ext: "mp4" },
+        Format { url: 2, height: 2160, video: "vp9", audio: "none", direct: true }
+    ]
+    assert media(data,true).tracks.is_empty()
+    data.push(Format { url: 3, code: "140", video: "none", audio: "mp4a", language: "en", preference: 10, direct: true })
+    data.push(Format { url: 4, code: "140-drc", video: "none", audio: "mp4a", language: "en", direct: true })
+    data.push(Format { url: 5, video: "none", audio: "mp4a", language: "es", direct: true })
+    assert media(data,false).tracks.is_empty()
+    let plan = media(data,true)
+    assert plan.tracks[0].index == 1 && plan.audio == 3
+    assert plan.streams[0].levels[0].exact
+    assert plan.dubs.len() == 2 && plan.dubs[0].url == 3 && plan.original == "en"
+}
+
+test "invalid URLs and unavailable direct formats never become playable" {
+    let data: Vec<Format> = [
+        Format { url: 0, video: "avc1", audio: "mp4a", ext: "mp4", height: 720 },
+        Format { url: 8, code: "140", video: "none", audio: "mp4a", direct: false }
+    ]
+    let plan = media(data,true)
+    assert plan.streams.is_empty() && plan.audio == 0
+}
+
+test "format projection accepts integer bitrates emitted by Foundation" {
+    let text = "[{\"direct\":true,\"rate\":1200,\"url\":1,\"height\":720,\"ext\":\"mp4\",\"video\":\"avc1\",\"audio\":\"mp4a\"}]"
+    let rows = std.json.decode<Vec<Format>>(text) ?? []
+    assert rows.len() == 1
+    assert media(rows,true).streams.len() == 1
+}
+
+test "direct streams reserve a larger compressed cache for 4K" {
+    let rows: Vec<Format> = [
+        Format { direct: true, url: 1, code: "140" },
+        Format { direct: true, url: 2, height: 1440, video: "vp9", audio: "none" },
+        Format { direct: true, url: 3, height: 2160, video: "vp9", audio: "none" }
+    ]
+    let plan = media(rows,true)
+    assert plan.tracks[0].cache == "12MiB" && plan.tracks[0].back_cache == "2MiB"
+    assert plan.tracks[1].cache == "32MiB" && plan.tracks[1].back_cache == "4MiB"
+}
+
+test "original audio metadata takes priority over the video language fallback" {
+    let missing = media_response(std.bytes.of_str("{\"formats\":[],\"language\":\"es\"}"),true)
+    assert missing.original == "es"
+    let selected = media_response(std.bytes.of_str("{\"language\":\"es\",\"formats\":[{\"url\":1,\"protocol\":\"https\",\"acodec\":\"mp4a\",\"vcodec\":\"none\",\"format_id\":\"140\",\"language\":\"en\",\"language_preference\":10}]}"),true)
+    assert selected.original == "en"
+}

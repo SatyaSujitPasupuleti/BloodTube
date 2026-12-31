@@ -1,0 +1,194 @@
+namespace tubecore
+
+// Keys are semantic. Adapters translate scan codes and handle system modifiers.
+pub enum Key { Unknown, NextChannel, PreviousChannel, Escape, Fullscreen, Space }
+pub enum Action { Pass, Consume, NextChannel, PreviousChannel, Fullscreen, Toggle }
+@derive(Copy)
+pub struct Focus {
+    pub live: bool = false
+    pub cinema: bool = false
+    pub repeating: bool = false
+    pub editing: bool = false
+    pub ready: bool = false
+}
+
+pub fn shortcut(key: Key, focus: Focus) -> Action {
+    match key {
+        .Unknown => .Pass
+        .NextChannel => if focus.live { .NextChannel } else { .Pass }
+        .PreviousChannel => if focus.live { .PreviousChannel } else { .Pass }
+        .Escape => if focus.cinema { .Fullscreen } else { .Pass }
+        .Fullscreen => if focus.repeating { .Consume } else { .Fullscreen }
+        .Space => if focus.editing { .Pass } else if focus.repeating || !focus.ready { .Consume } else { .Toggle }
+    }
+}
+
+pub fn overlay(playing: bool, pinned: bool, idle_seconds: f64) -> bool {
+    !playing || pinned || idle_seconds < 2.5
+}
+
+pub enum Transport { Ignore, Pause, Resume, Replay }
+pub fn toggle(playing: bool, ended: bool, allowed: bool) -> Transport {
+    if playing && !ended { return .Pause }
+    if !allowed { return .Ignore }
+    if ended { .Replay } else { .Resume }
+}
+
+pub fn station_failures(previous: i64, failed: bool, count: i64) -> i64 {
+    if count <= 0 { return -1 }
+    if !failed { return 0 }
+    if previous >= count - 1 { -1 } else { previous + 1 }
+}
+
+pub fn expired(direct: bool, waiting: bool, seconds: f64) -> bool {
+    waiting && seconds > (if direct { 16.0 } else { 18.0 })
+}
+
+pub enum OverlayAction { Stay, ShowCinema, HideCinema, ShowReceiver, HideReceiver }
+
+pub fn overlay_action(cinema: bool, live: bool, playing: bool, pinned: bool, idle: f64,
+                      hidden: bool) -> OverlayAction {
+    if !cinema && !live { return .Stay }
+    let show = overlay(playing,pinned,idle)
+    if show != hidden { return .Stay }
+    if cinema { return if show { .ShowCinema } else { .HideCinema } }
+    if show { .ShowReceiver } else { .HideReceiver }
+}
+
+pub struct PointerInput {
+    pub browsing: bool = false
+    pub sheet: bool = false
+    pub cinema: bool
+    pub live: bool
+    pub concealed: bool = false
+    pub video: bool
+    pub bar: bool
+    pub bar_visible: bool
+    pub pressed: bool
+    pub clicks: i64
+}
+
+pub struct PointerPlan { pub reveal: bool, pub consume: bool, pub expand: bool }
+
+pub fn pointer_action(input: PointerInput) -> PointerPlan {
+    if input.browsing || input.sheet { return PointerPlan { reveal:false, consume:false, expand:false } }
+    let video = input.video && !(input.bar && input.bar_visible)
+    let reveal = input.cinema || (input.live && video)
+    let blocked = input.concealed && input.pressed && input.bar
+    let expand = !blocked && input.pressed && input.clicks == 2 && video
+    PointerPlan { reveal, consume: blocked || expand, expand }
+}
+
+pub enum OverlayEvent { Tick, Activity, Layout }
+
+pub struct OverlayInput {
+    pub cinema: bool
+    pub live: bool
+    pub playing: bool
+    pub pinned: bool
+    pub inspecting: bool = false
+    pub started: bool = true
+    pub browsing: bool = false
+    pub ended: bool = false
+    pub idle: f64
+    pub hidden: bool
+    pub faded: bool
+}
+
+// Inline controls belong to the window layout. A fullscreen transition must
+// restore all controls before applying the next layout, including a faded TV.
+pub struct OverlayView {
+    pub changeChrome: bool = false
+    pub hideChrome: bool = false
+    pub hideShades: bool = false
+    pub fade: f64 = 0.0
+    pub alpha: f64 = 1.0
+}
+
+pub fn overlay_view(event: OverlayEvent, input: OverlayInput) -> OverlayView {
+    if event is .Layout {
+        return OverlayView { changeChrome: true, hideShades: !input.cinema,
+                             fade: if input.faded { 0.10 } else { 0.0 } }
+    }
+    if event is .Tick && input.browsing { return OverlayView {} }
+    let concealed = if input.cinema { input.hidden } else { input.faded }
+    let idle = if event is .Activity { 0.0 } else { input.idle }
+    let playing = input.playing && input.started && !input.ended
+    match overlay_action(input.cinema,input.live,playing,input.pinned || input.inspecting,idle,concealed) {
+        .Stay => OverlayView {}
+        .ShowCinema => OverlayView { changeChrome: true }
+        .HideCinema => OverlayView { changeChrome: true, hideChrome: true, hideShades: true }
+        .ShowReceiver => OverlayView { fade: 0.10 }
+        .HideReceiver => OverlayView { fade: 0.22, alpha: 0.0 }
+    }
+}
+
+pub enum CinemaEvent { Present, Dismiss, WindowEntered }
+pub struct CinemaView { pub enabled: bool, pub closeDetails: bool, pub clearFocus: bool, pub bare: bool }
+
+pub fn cinema_view(event: CinemaEvent, fullscreen: bool, hidden: bool) -> CinemaView {
+    let enabled = match event {
+        .Present => fullscreen
+        .Dismiss => false
+        .WindowEntered => !hidden
+    }
+    CinemaView { enabled, closeDetails: enabled, clearFocus: enabled, bare: enabled }
+}
+
+pub struct KeyPlan { pub reveal: bool, pub action: Action }
+
+pub fn player_key(key: Key, focus: Focus, modified: bool) -> KeyPlan {
+    // Shortcuts owned by the system can still wake a concealed transport.
+    KeyPlan { reveal: focus.cinema, action: if modified { .Pass } else { shortcut(key,focus) } }
+}
+
+pub fn player_pointer(input: PointerInput, hidden: bool, faded: bool) -> PointerPlan {
+    let event = input.clone()
+    event.concealed = if event.cinema { hidden } else { faded }
+    pointer_action(event)
+}
+
+// One clock governs both the fullscreen chrome and the inline TV fade.
+// A layout event changes the surface and resets idle time atomically.
+pub enum DisplayEvent { Tick, Activity, Layout(CinemaEvent) }
+pub struct DisplayState {
+    pub cinema: bool = false
+    pub faded: bool = false
+    pub last: f64 = 0.0
+}
+pub struct DisplayUpdate {
+    pub trackMouse: bool = false
+    pub state: DisplayState
+    pub overlay: OverlayView
+    pub layout: bool = false
+    pub closeDetails: bool = false
+    pub clearFocus: bool = false
+    pub bare: bool = false
+}
+
+pub fn display_update(event: DisplayEvent, previous: DisplayState, now: f64, fullscreen: bool,
+                      input: OverlayInput) -> DisplayUpdate {
+    let result = DisplayUpdate { state: previous.clone(), overlay: OverlayView {} }
+    let kind: OverlayEvent = match event {
+        .Tick => .Tick
+        .Activity => .Activity
+        .Layout(change) => {
+            let layout = cinema_view(change,fullscreen,input.browsing)
+            result.trackMouse = change is .WindowEntered
+            result.layout = true
+            result.state.cinema = layout.enabled
+            result.closeDetails = layout.closeDetails
+            result.clearFocus = layout.clearFocus
+            result.bare = layout.bare
+            .Layout
+        }
+    }
+    if !(kind is .Tick) { result.state.last = now }
+    let sample = input.clone()
+    sample.cinema = result.state.cinema
+    sample.faded = previous.faded
+    sample.idle = std.num.max(0.0,now-result.state.last)
+    result.overlay = overlay_view(kind,sample)
+    if result.overlay.fade > 0.0 { result.state.faded = result.overlay.alpha == 0.0 }
+    result
+}

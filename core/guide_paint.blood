@@ -1,0 +1,149 @@
+namespace tubecore
+
+// Text commands carry a binding index, font weight and optional line limit.
+// The host resolves glyph metrics and clips the original artwork to the box.
+priv fn guide_text(mut out: [f64], n: u64, x: f64, y: f64, w: f64, h: f64, size: f64,
+                   color: f64, weight: f64, slot: f64, lines: f64) {
+    paint(mut out,n,14.0,x,y,w,h,size,color,weight,slot,lines)
+}
+
+pub fn guide_panel(w: f64, h: f64, split: f64, mut out: [f64]) -> u64 {
+    if out.len() < 650 { return 0 }
+    let n = guide_board(w,h,split,mut out)
+    let x = 18.0
+    let i: u64 = 0
+    while i < 4 {
+        let width = if i == 2 { 54.0 } else { 39.0 }
+        let key = (i*2).to_f64()
+        paint(mut out,n,12.0,x,h-28.0,width,21.0,4.0,0.0,0.0,0.0,0.0)
+        guide_text(mut out,n+1,x+7.0,h-26.0,width-4.0,18.0,12.0,rgb(0xe3ecfa),2.0,key,0.0)
+        guide_text(mut out,n+2,x+width+7.0,h-26.0,76.0,19.0,13.0,rgb(0xbacbe0),1.0,key+1.0,0.0)
+        x += width + if i == 0 { 89.0 } else { 67.0 }
+        n += 3
+        i += 1
+    }
+    n
+}
+
+pub struct GuidePaint {
+    pub preview: bool = false
+    pub selected: bool = false
+    pub numbered: bool = false
+    pub hover: bool = false
+    pub pressed: bool = false
+    pub focus: bool = false
+    pub item: bool = false
+    pub duration: u64 = 0
+    pub artWidth: f64 = 0.0
+    pub artHeight: f64 = 0.0
+}
+
+pub fn guide_program(w: f64, h: f64, cell: GuidePaint, mut out: [f64]) -> u64 {
+    if out.len() < 120 { return 0 }
+    let n = guide_cell(w,h,cell.preview,cell.selected,cell.numbered,cell.hover,cell.pressed,mut out)
+    let light = if !cell.preview && cell.selected { rgb(0x231908) } else { rgb(0xf3f6fc) }
+    let sub = rgb(0xa7bed7)
+    if cell.focus && !cell.preview {
+        paint(mut out,n,17.0,0.0,0.0,w,h,5.0,2.0,0.0,0.0,0.0)
+        n += 1
+    }
+    if cell.numbered {
+        paint(mut out,n,12.0,8.0,h/2.0-15.0,44.0,30.0,5.0,0.0,0.0,0.0,0.0)
+        paint(mut out,n+1,16.0,15.0,std.f64.round(h/2.0-10.0),0.0,0.0,16.0,rgb(0xffdb8b),0.0,3.0,2.0)
+        guide_text(mut out,n+2,61.0,h/2.0-21.0,w-68.0,21.0,14.0,light,2.0,0.0,0.0)
+        guide_text(mut out,n+3,61.0,h/2.0+3.0,w-68.0,19.0,12.0,sub,1.0,1.0,0.0)
+        return n+4
+    }
+    if !cell.item {
+        guide_text(mut out,n,14.0,h/2.0-9.0,w-28.0,21.0,13.0,sub,1.0,0.0,0.0)
+        return n+1
+    }
+    let width = if cell.preview { w-14.0 } else { std.num.min(w*0.39,(h-14.0)*16.0/9.0) }
+    let height = if cell.preview { h-14.0 } else { width*9.0/16.0 }
+    let x = if cell.preview { 7.0 } else { 9.0 }
+    let y = if cell.preview { 7.0 } else { (h-height)/2.0 }
+    let scale = if cell.artWidth > 0.0 && cell.artHeight > 0.0 {
+        std.num.max(width/cell.artWidth,height/cell.artHeight)
+    } else { 0.0 }
+    paint(mut out,n,12.0,x-2.0,y-2.0,width+4.0,height+4.0,5.0,0.0,0.0,0.0,0.0)
+    paint(mut out,n+1,15.0,x,y,width,height,3.0,cell.artWidth*scale,cell.artHeight*scale,0.0,-2.0)
+    n += 2
+    if cell.duration > 0 {
+        let stamp = cell.duration.to_f64()*7.0+10.0
+        let left = x+width-stamp-3.0
+        fill(mut out,n,left,y+height-20.0,stamp,17.0,3.0,-2.0,0.87)
+        guide_text(mut out,n+1,left+4.0,y+height-19.0,stamp,17.0,11.0,-1.0,3.0,2.0,0.0)
+        n += 2
+    }
+    if cell.preview {
+        paint(mut out,n,7.0,8.0,8.0,w-16.0,h*0.19,3.0,0.11,0.0,0.0,0.0)
+        paint(mut out,n+1,4.0,0.0,0.0,w,h,9.0,if cell.hover { rgb(0xffdb8b) } else { -1.0 },
+              1.0,if cell.hover { 1.0 } else { 0.2 },0.0)
+        return n+2
+    }
+    guide_text(mut out,n,width+18.0,0.0,w-width-27.0,h,if w < 260.0 { 13.0 } else { 14.0 },
+               light,2.0,0.0,if h >= 77.0 { 3.0 } else { 2.0 })
+    if !cell.selected { return n+1 }
+    fill(mut out,n+1,2.0,h/2.0-10.0,4.0,20.0,2.0,rgb(0x553900),1.0)
+    n+2
+}
+
+// Shelf rows draw the entire thumbnail. Keep the clip through the badge,
+// then restore it before drawing the title and metadata outside the image.
+pub fn shelf_row(w: f64, h: f64, hover: bool, pressed: bool, duration: u64,
+                 frames: [f64], mut out: [f64]) -> u64 {
+    if frames.len() < 24 || out.len() < 90 { return 0 }
+    let x = frames[20]
+    let y = frames[21]
+    let width = frames[22]
+    let height = frames[23]
+    let n = row_chrome(w,h,hover,pressed,x,y,width,height,mut out)
+    paint(mut out,n,15.0,x,y,width,height,4.0,width,height,1.0,0.0)
+    n += 1
+    if duration > 0 {
+        let tw = 8.0*duration.to_f64()+12.0
+        let left = x+width-tw-4.0
+        fill(mut out,n,left,y+height-24.0,tw,20.0,4.0,-2.0,0.79)
+        paint(mut out,n+1,19.0,left,y+height-22.0,tw,20.0,12.0,-1.0,1.0,2.0,1.0)
+        n += 2
+    }
+    paint(mut out,n,18.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0)
+    guide_text(mut out,n+1,frames[12],frames[13],frames[14],frames[15],
+               shelf_title_size().to_f64(),rgb(0x191e25),shelf_title_weight().to_f64(),0.0,-1.0)
+    guide_text(mut out,n+2,frames[16],frames[17],frames[18],frames[19],14.0,rgb(0x59636f),0.0,1.0,0.0)
+    n+3
+}
+
+// A recessed display is shared by the dial, clock, preview and legend.
+pub fn guide_well(x: f64, y: f64, w: f64, h: f64, radius: f64, mut out: [f64]) -> u64 {
+    if out.len() < 40 { return 0 }
+    fill(mut out,0,x,y+1.0,w,h,radius,-1.0,0.24)
+    gradient(mut out,1,x,y,w,h,radius,rgb(0x03070d),rgb(0x142338))
+    rim(mut out,2,x,y,w,h,radius,rgb(0x050912),1.0)
+    paint(mut out,3,7.0,x+1.0,y+1.0,w-2.0,h*0.55-2.0,radius-1.0,0.09,0.01,0.0,0.0)
+    4
+}
+
+// Complete a listing command after the host measures the native font.
+// The artwork clip is the original command box, not its scaled draw rect.
+pub fn listing_bounds(command: [f64], line: f64, measured: f64, mut out: [f64]) -> bool {
+    if command.len() < 10 || out.len() < 4 { return false }
+    let w = command[3]
+    let h = command[4]
+    if command[0] == 6.0 {
+        // SF Symbols report their own size after font configuration.
+        if line <= 0.0 || measured <= 0.0 { return false }
+        rect(mut out,0,std.f64.round(command[1]-line/2.0),std.f64.round(command[2]-measured/2.0),line,measured)
+    } else if command[0] == 15.0 {
+        let width = command[6]
+        let height = command[7]
+        if width <= 0.0 || height <= 0.0 { return false }
+        rect(mut out,0,command[1]+w/2.0-width/2.0,command[2]+h/2.0-height/2.0,width,height)
+    } else if command[0] == 14.0 {
+        let height = if command[9] > 0.0 {
+            std.num.min(std.f64.ceil(line)*command[9],std.f64.ceil(measured)+1.0)
+        } else { h }
+        rect(mut out,0,command[1],command[2]+(h-height)/2.0,w,height)
+    } else { return false }
+    true
+}

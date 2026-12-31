@@ -1,0 +1,32 @@
+namespace tubecore
+
+test "TV and fullscreen bind the same deck to the actual player height" {
+    let frames: [f64;108] = [0.0;108]
+    let controls: [f64;44] = [0.0;44]
+    let tv = player_layout(1210.0,720.0,6,true,false,true,true,mut frames,mut controls)
+    assert tv == 1 && frames[23] == 660.0 && controls[1] == 551.0
+    assert frames[30] == 961.0 && frames[106] > 0.0
+    let full = player_layout(1210.0,720.0,6,true,true,true,false,mut frames,mut controls)
+    assert full == 3 && frames[23] == 720.0 && controls[1] == 580.0
+    assert frames[30] == 1210.0
+    assert player_layout(1210.0,720.0,6,false,true,true,false,mut frames,mut controls) == 2
+    assert player_layout(1210.0,720.0,6,false,false,true,true,mut frames,mut controls) == 0
+    assert frames[30]+frames[106] == 1210.0
+}
+
+test "resize publishes media and inspector slots only for a complete binding" {
+    let frames: [f64;108] = [0.0;108]
+    let controls: [f64;44] = [0.0;44]
+    assert place_window(1210.0,720.0,5,false,false,false,false,true,mut frames,mut controls) is .None
+    match place_window(1210.0,720.0,6,false,false,true,true,false,mut frames,mut controls) {
+        .None => { assert false }
+        .Some(plan) => {
+            assert plan.style == 0 && plan.details == 1 && plan.visibility == 0 && !plan.redraw
+            assert frames[plan.media*4+2]+frames[plan.inspector*4+2] == 1210.0
+        }
+    }
+    match place_window(900.0,600.0,6,true,false,false,false,true,mut frames,mut controls) {
+        .None => { assert false }
+        .Some(plan) => { assert plan.style == 1 && plan.visibility == 1 && plan.details == 0 && plan.redraw }
+    }
+}

@@ -1,0 +1,58 @@
+namespace tubedesktop
+
+test "native playback with no display or audio device" {
+    provide { Player, std.sys.Host } {
+        if Player.create() is .Some(h) {
+            defer Player.destroy(h)
+            assert prepare(h, true)
+            let s = State {}
+            apply(h, mut s, .Load("aqz-KE-bpKQ"))
+            let ticks: u64 = 0
+            while ticks < 400 && number(h, c"time-pos") < 1.0 {
+                std.sys.Clock.sleep(std.time.millis(100))
+                ticks += 1
+            }
+            assert number(h, c"time-pos") >= 1.0
+            assert number(h, c"height") == 1080.0
+            assert number(h, c"audio-params/samplerate") > 0.0
+            apply(h, mut s, .Pause)
+            refresh(h, mut s)
+            assert s.paused
+            let position = s.position
+            on(mut s, .Quality(2160))
+            if s.command.take() is .Some(action) { apply(h, mut s, move action) }
+            ticks = 0
+            while ticks < 400 && number(h, c"height") != 2160.0 {
+                std.sys.Clock.sleep(std.time.millis(100))
+                ticks += 1
+            }
+            assert number(h, c"height") == 2160.0
+            assert flag(h, c"pause")
+            apply(h, mut s, .Pause)
+            ticks = 0
+            while ticks < 100 && number(h, c"time-pos") < position.to_f64() + 0.5 {
+                std.sys.Clock.sleep(std.time.millis(100))
+                ticks += 1
+            }
+            assert number(h, c"time-pos") >= position.to_f64()
+            assert number(h, c"audio-params/samplerate") > 0.0
+            apply(h, mut s, .Stop)
+        } else { assert false }
+    }
+}
+
+test "public search returns playable IDs" {
+    provide { std.sys.Host } {
+        let jobs: std.sync.Channel<str> = std.sync.Channel.unbounded()
+        defer std.sync.Channel.release(move jobs)
+        let replies: std.sync.Channel<Reply> = std.sync.Channel.unbounded()
+        defer std.sync.Channel.release(move replies)
+        let _ = jobs.try_send("NASA space station")
+        std.sync.Channel.close(jobs)
+        worker(jobs, replies)
+        if std.Result.ok(replies.try_recv()) is .Some(.Found(items)) {
+            assert items.len() > 0
+            assert tubecore.video_id(items[0].id)
+        } else { assert false }
+    }
+}

@@ -1,0 +1,30 @@
+{
+  "2160": {
+    "cpu_pct": 26.0,
+    "rss_mib": 457
+  },
+  "pip": {
+    "cpu_pct": 26.8,
+    "rss_mib": 528
+  },
+  "1440": {
+    "cpu_pct": 16.4,
+    "rss_mib": 268
+  },
+  "browse": {
+    "cpu_pct": 0.1,
+    "rss_mib": 82
+  },
+  "360": {
+    "cpu_pct": 2.1,
+    "rss_mib": 125
+  },
+  "720": {
+    "cpu_pct": 2.5,
+    "rss_mib": 143
+  },
+  "1080": {
+    "cpu_pct": 2.9,
+    "rss_mib": 121
+  }
+}

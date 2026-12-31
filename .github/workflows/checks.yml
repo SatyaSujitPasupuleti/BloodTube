@@ -1,0 +1,88 @@
+name: BloodTube checks
+on: [push, pull_request, workflow_dispatch]
+permissions:
+  contents: read
+
+jobs:
+  tools:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: make test-tools stats
+      - run: bash -n build.sh && bash -n eval/check.sh && bash -n eval/verify.sh && bash -n scripts/setup-helper.sh && sh -n scripts/install-blood.sh
+
+  macos:
+    runs-on: macos-15
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Install Apple silicon dependencies
+        run: |
+          brew install mpv
+          sh scripts/install-blood.sh --version 0.0.25 --root "$PWD/.blood"
+          ./scripts/setup-helper.sh
+      - name: Run portable and native tests
+        run: make test-core test-macos
+      - name: Build Desktop and check Windows and Linux compiler targets
+        run: python3 desktop/build.py --cross-check
+      - name: Compile the isolated desktop regression runner
+        run: make eval-build
+      - name: Check the standalone targets
+        run: ./build.sh videos music
+
+  portable:
+    name: Desktop on ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-2025]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    steps:
+      - if: runner.os == 'Windows'
+        run: git config --global core.autocrlf false
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - if: runner.os == 'Linux'
+        name: Install Linux runtime and compiler
+        run: bash scripts/ci/linux.sh
+      - if: runner.os == 'Windows'
+        name: Install Windows runtime and compiler
+        run: ./scripts/ci/windows.ps1
+      - name: Run native tests and link the desktop client
+        run: python desktop/build.py
+      - if: runner.os == 'Linux'
+        name: Open the desktop window under X11
+        run: |
+          xvfb-run -a bash -ec '
+            out/desktop/BloodTube &
+            pid=$!
+            trap "kill $pid || true" EXIT
+            timeout 45 xdotool search --sync --onlyvisible --name "^BloodTube$"
+            sleep 3
+            kill -0 "$pid"
+          '
+      - if: runner.os == 'Windows'
+        name: Open the Win32 desktop window
+        run: |
+          $app = Start-Process out/desktop/BloodTube.exe -PassThru
+          try {
+            for ($i=0; $i -lt 45; $i++) {
+              $app.Refresh()
+              if ($app.HasExited) { throw "Exited with $($app.ExitCode)" }
+              if ($app.MainWindowTitle -eq 'BloodTube') {
+                Start-Sleep 3
+                $app.Refresh()
+                if (!$app.HasExited -and $app.Responding) { return }
+              }
+              Start-Sleep 1
+            }
+            throw 'No responsive BloodTube window'
+          } finally {
+            if (!$app.HasExited) { $app.Kill($true) }
+          }

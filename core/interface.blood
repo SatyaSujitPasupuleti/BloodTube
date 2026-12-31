@@ -1,0 +1,156 @@
+namespace tubecore
+
+// These are application actions. Each desktop maps them to native selectors
+// or commands without passing a selector name through external metadata.
+@derive(std.Json)
+pub struct Command {
+    pub selected: bool = false
+    pub preference: str = ""
+    pub symbol: str = ""
+    pub action: str
+    pub title: str
+    pub shortcut: str = ""
+    pub hint: str = ""
+    pub tag: i64 = 0
+}
+
+@derive(std.Json)
+pub struct Menu {
+    pub title: str
+    pub items: Vec<Command>
+}
+
+pub fn menus() -> Vec<Menu> {
+    [
+        Menu { title: "BloodTube", items: [
+            Command { action: "quit", title: "Quit", shortcut: "q" }
+        ] },
+        Menu { title: "View", items: [
+            Command { action: "guide", title: "Channel Guide", shortcut: "g" },
+            Command { action: "systemPicture", preference: "picture", title: "Use System Picture in Picture" }
+        ] },
+        Menu { title: "Edit", items: [
+            Command { action: "focus", title: "Search", shortcut: "l" },
+            Command { action: "save", title: "Save Video", shortcut: "d" },
+            Command { action: "cut", title: "Cut", shortcut: "x" },
+            Command { action: "copy", title: "Copy", shortcut: "c" },
+            Command { action: "paste", title: "Paste", shortcut: "v" },
+            Command { action: "selectAll", title: "Select All", shortcut: "a" }
+        ] }
+    ]
+}
+
+// The order of window and deck bindings matches the rectangle buffers in
+// layout.blood. Receiver keys and tabs follow the fixed window slots.
+@derive(std.Json)
+pub struct ControlGroups {
+    pub pinOverlay: Vec<str> = ["timeline","audio","quality"]
+    pub shades: Vec<str> = ["topShade","bottomShade"]
+    pub window: Vec<str>
+    pub deck: Vec<str>
+    pub overlay: Vec<str>
+    pub fade: Vec<str>
+    pub compact: Vec<str>
+    pub hideInReceiver: Vec<str>
+}
+
+pub fn control_groups() -> ControlGroups {
+    let compact: Vec<str> = ["previous","play","next","mute","captions","picture","full"]
+    let metadata: Vec<str> = ["headline","detail","author","audio","details","background","save"]
+    let window: Vec<str> = ["nav","tabs","search","submit","browser","player","topShade","media"]
+    let deck: Vec<str> = ["bottomShade","previous","play","next","mute","timeline","elapsed","captions","picture","full","quality"]
+    let overlay: Vec<str> = ["browse"]
+    let fade: Vec<str> = []
+    for name in metadata {
+        window.push(name.clone())
+        overlay.push(name.clone())
+    }
+    metadata.push("browse")
+    for name in deck {
+        if name != "bottomShade" { overlay.push(name.clone()) }
+        if name != "quality" { fade.push(name.clone()) }
+    }
+    ControlGroups { window, deck, overlay, fade, compact, hideInReceiver: metadata }
+}
+
+@derive(std.Json)
+pub struct DesktopControls {
+    pub captionWeight: u64 = 3
+    pub behavior: WindowBehavior = WindowBehavior {}
+    pub glossStops: Vec<f64> = [0.0,0.49,0.5,1.0]
+    pub presentation: Presentation = Presentation {}
+    pub legend: Vec<str> = ["↑ ↓","Channels","← →","Videos","Return","Play","⌘ D","Save"]
+    pub captions: Vec<str> = ["","Blood","Tube","CHANNEL","B L O O D T U B E","T U N I N G   I N"]
+    pub icons: Vec<str> = ["","star","star.fill","chevron.right"]
+    pub player: PlayerPresentation
+    pub surfaces: Vec<SurfaceStyle>
+    pub detailTitles: Vec<str>
+    pub searchHint: str
+    pub fields: Vec<WindowField>
+    pub menus: Vec<Menu>
+    pub groups: ControlGroups
+    pub receiver: Vec<Command>
+}
+
+// Both receivers bind this order to the dial and its channel controls.
+pub fn receiver_keys() -> Vec<Command> {
+    [
+        Command { action: "step", title: "CH −", symbol: "minus", hint: "Previous channel", tag: -1 },
+        Command { action: "step", title: "CH +", symbol: "plus", hint: "Next channel", tag: 1 },
+        Command { action: "list", title: "List", hint: "Channel list", tag: 1 },
+        Command { action: "edit", title: "Edit", hint: "Edit channels", tag: 1 },
+        Command { action: "add", title: "＋ Add Feed", hint: "Add a feed" }
+    ]
+}
+
+pub fn desktop_controls() -> DesktopControls {
+    DesktopControls {
+        player: player_presentation()
+        groups: control_groups()
+        fields: window_fields()
+        surfaces: [surface_style(false,false), surface_style(false,true),
+                   surface_style(true,false), surface_style(true,true)]
+        detailTitles: ["Channel & Comments","Hide Details"]
+        searchHint: "Search or paste a link"
+        menus: menus()
+        receiver: receiver_keys()
+    }
+}
+
+@derive(std.Json)
+pub struct SurfaceStyle {
+    pub layout: Vec<ControlChange>
+    pub navigationAppearance: Vec<str> = ["audio","quality","background"]
+    pub systemAppearance: Vec<str>
+    pub immersive: bool
+    pub borderColor: i64 = -1
+    pub borderAlpha: f64 = 0.2
+    pub receiver: bool
+    pub title: i64
+    pub subtitle: i64
+    pub author: i64
+    pub clock: i64
+    pub digits: u64
+    pub corner: u64
+    pub border: u64
+    pub full: str
+}
+
+pub fn surface_style(cinema: bool, live: bool) -> SurfaceStyle {
+    let receiver = live && !cinema
+    let system: Vec<str> = []
+    if receiver { system.push("quality") }
+    if cinema { system.push("background") }
+    SurfaceStyle {
+        layout: [surface_change(receiver,false),surface_change(receiver,true)]
+        systemAppearance: system
+        immersive: cinema, receiver, title: if cinema { -1 } else { 0x162438 }
+        subtitle: if cinema { -188 } else { 0x57667b }
+        author: if cinema { 4 } else { 1 }
+        clock: if receiver { -1 } else { 0xd6edff }
+        digits: if receiver { 12 } else { 13 }
+        corner: if receiver { 14 } else { 0 }
+        border: if receiver { 1 } else { 0 }
+        full: if cinema { "Exit Full" } else { "Full Screen" }
+    }
+}

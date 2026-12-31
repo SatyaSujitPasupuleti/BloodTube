@@ -1,0 +1,187 @@
+namespace tubecore
+
+priv fn received_account(state: AccountSession) -> AccountSession {
+    let result = account_flow(AccountInput { event: "response", state: state.clone(),
+        requestPhase: state.phase.clone(), serial: state.serial, facts: AccountEvent { status: 200 } })
+    assert result.action == "decode" && result.payload == state.phase
+    result.state
+}
+
+test "authorization is bound to the offered action and verified identity before persistence" {
+    let menu = account_flow(AccountInput { event: "open", loaded: true, configured: true, valid: true, signedIn: true })
+    assert menu.dialog[0].actions[0] == "connect"
+    let connect = account_flow(AccountInput { state: menu.state, event: "choose", choice: 0 })
+    assert connect.state.youtube && connect.action == "connect"
+    let callback = account_flow(AccountInput { state: connect.state, event: "callback", facts: AccountEvent { received: true } })
+    assert callback.action == "exchange"
+    assert callback.request[0].grant == "authorization_code" && callback.request[0].method == "POST"
+    assert callback.request[0].authorization.is_empty() && callback.state.waiting
+    let denied = account_flow(AccountInput { state: received_account(callback.state.clone()), event: "tokens",
+        facts: AccountEvent { access: true, refresh: true, explicitScope: true, scopes: "openid" } })
+    assert denied.action == "error" && denied.state.phase == "done"
+    let tokens = account_flow(AccountInput { state: received_account(callback.state), event: "tokens",
+        facts: AccountEvent { access: true, storedRefresh: true } })
+    assert tokens.keepRefresh && tokens.action == "profile"
+    let input = AccountInput { state: received_account(tokens.state), event: "profile",
+        facts: AccountEvent { subject: true, email: true, verified: true, storedSubject: true } }
+    assert account_flow(input).action == "error"
+    input.facts.matches = true
+    let save = account_flow(input)
+    assert save.action == "saveAccount"
+    let list = account_flow(AccountInput { state: save.state, event: "stored" })
+    assert list.action == "channels"
+    let page = account_flow(AccountInput { state: received_account(list.state), event: "channels", count: 3, more: true })
+    let next = account_flow(AccountInput { state: page.state, event: "choose", choice: 2 })
+    assert next.action == "next"
+    let last = account_flow(AccountInput { state: received_account(next.state), event: "channels", count: 1 })
+    assert account_flow(AccountInput { state: last.state, event: "choose", choice: 2 }).action == "finish"
+}
+
+test "cancelled or out of order account events cannot advance the session" {
+    let menu = account_flow(AccountInput { event: "open", loaded: true })
+    assert menu.action == "menu"
+    let file = account_flow(AccountInput { state: menu.state, event: "choose", choice: 0 })
+    assert file.action == "import"
+    let saved = account_flow(AccountInput { state: file.state, event: "imported", valid: true })
+    assert saved.action == "saveClient"
+    let reload = account_flow(AccountInput { state: saved.state, event: "stored" })
+    assert reload.action == "reload"
+    let menu2 = account_flow(AccountInput { state: reload.state, event: "open", loaded: true, configured: true, valid: true })
+    let login = account_flow(AccountInput { state: menu2.state, event: "choose", choice: 0 })
+    assert login.action == "login" && !login.state.youtube
+    assert account_flow(AccountInput { state: login.state.clone(), event: "stored" }).action == "ignore"
+    let cancel = account_flow(AccountInput { state: login.state, event: "cancel" })
+    assert cancel.action == "finish"
+    assert account_flow(AccountInput { state: cancel.state, event: "callback", facts: AccountEvent { received: true } }).action == "ignore"
+}
+
+test "only responses belonging to the active account request can change the flow" {
+    let state = AccountSession { phase: "profile", youtube: true, waiting: true }
+    let response = AccountInput { event: "response", state, requestPhase: "tokens", facts: AccountEvent { status: 200 } }
+    assert account_flow(response).action == "ignore"
+    response.requestPhase = "profile"
+    assert account_flow(response).action == "decode"
+    response.facts.status = 403
+    let failure = account_flow(response)
+    assert failure.action == "error" && failure.state.phase == "done"
+    let done = account_flow(AccountInput { event: "acknowledge", state: failure.state })
+    assert done.action == "finish"
+    let close = account_flow(AccountInput { event: "close", state: response.state.clone() })
+    response.state = close.state
+    assert close.action == "finish" && account_flow(response).action == "ignore"
+}
+
+test "forgetting a client and signing out wait for the correct storage result" {
+    let menu = account_flow(AccountInput { event: "open", loaded: true, configured: true, valid: true })
+    let forget = account_flow(AccountInput { event: "choose", state: menu.state, choice: 2 })
+    assert forget.action == "forget"
+    let failed = account_flow(AccountInput { event: "stored", state: forget.state, succeeded: false })
+    assert failed.error[0].body == account_step(AccountEvent { event: "removeClient" }).body
+    let active = account_flow(AccountInput { event: "open", loaded: true, configured: true, valid: true, signedIn: true })
+    let logout = account_flow(AccountInput { event: "choose", state: active.state, choice: 2 })
+    assert logout.action == "logout"
+    let removed = account_flow(AccountInput { event: "stored", state: logout.state })
+    assert removed.action == "finish" && removed.state.phase == "done"
+}
+
+test "subscription requests distinguish consecutive pages and consume a response only once" {
+    let first = account_flow(AccountInput { event: "stored", state: AccountSession { phase: "savingAccount", youtube: true } })
+    assert first.request[0].pageKey.is_empty() && first.request[0].authorization == "Bearer "
+    assert account_flow(AccountInput { event: "channels", state: first.state.clone(), count: 1 }).action == "ignore"
+    let reply = AccountInput { event: "response", state: first.state, requestPhase: "channels",
+        serial: 1, facts: AccountEvent { status: 200 } }
+    let accepted = account_flow(reply)
+    assert accepted.payload == "channels" && !accepted.state.waiting
+    reply.state = accepted.state
+    assert account_flow(reply).action == "ignore"
+    let page = account_flow(AccountInput { event: "channels", state: reply.state.clone(), count: 2, more: true })
+    let choice = AccountInput { event: "choose", state: page.state, choice: 0, row: 1 }
+    assert account_flow(choice).row == 1
+    choice.row = 2
+    assert account_flow(choice).action == "finish"
+    choice.choice = 2
+    let next = account_flow(choice)
+    assert next.request[0].pageKey == "pageToken" && next.state.serial == 2
+    reply.state = next.state
+    reply.facts.status = 403
+    let old = account_flow(reply)
+    assert old.action == "ignore" && old.state.waiting
+    reply.serial = 2
+    assert account_flow(reply).action == "error"
+}
+
+test "account sheets select title and dismissal semantics and reject a previous page reply" {
+    let opened = account_flow(AccountInput {
+        event: "open", loaded: true, configured: true, valid: true, signedIn: true, connected: true
+    })
+    assert opened.dialog[0].useEmail && opened.reply == "choose" && opened.state.presentation == 1
+    let channels = account_flow(AccountInput { event: "channels", count: 2, more: true,
+        state: AccountSession { phase: "channels", presentation: 1 } })
+    assert channels.reply == "choose" && channels.state.presentation == 2
+    let choice = AccountInput { event: "choose", choice: 0, row: 1, state: channels.state, replyTo: 1 }
+    let stale = account_flow(choice)
+    assert stale.commands.is_empty() && stale.state.phase == "picker"
+    choice.replyTo = 2
+    let selected = account_flow(choice)
+    assert command_order(selected.commands) == "browse,finish" && selected.row == 1
+    let failure = account_flow(AccountInput { event: "open" })
+    assert failure.reply == "acknowledge" && command_order(failure.commands) == "error"
+    let finish = account_flow(AccountInput { event: failure.reply, state: failure.state, replyTo: 1 })
+    assert command_order(finish.commands) == "finish"
+}
+
+test "account commands require a client before exchange or removal and select a single refresh source" {
+    let login = account_flow(AccountInput { event: "choose", choice: 0,
+        state: AccountSession { phase: "menu", offered: ["login"] } })
+    assert command_order(login.commands) == "authorize" && login.progress[0].action == "wait"
+    let invalid = account_flow(AccountInput { event: "callback", state: login.state, hasClient: false,
+        facts: AccountEvent { received: true } })
+    assert command_order(invalid.commands) == "error" && invalid.request.is_empty()
+    let noClient = account_flow(AccountInput { event: "choose", choice: 0, hasClient: false,
+        state: AccountSession { phase: "menu", offered: ["logout"] } })
+    assert command_order(noClient.commands) == "error"
+    let request = AccountInput { event: "tokens", state: AccountSession { phase: "tokens" },
+        facts: AccountEvent { access: true, storedRefresh: true } }
+    assert command_order(account_flow(request).commands) == "access,storedProfile"
+    request.facts.refresh = true
+    assert command_order(account_flow(request).commands) == "access,newProfile"
+}
+
+test "browser and token grants bind only their own local fields" {
+    let names: Vec<str> = []
+    for binding in account_policy().authorizeFields { names.push(binding.name.clone()) }
+    assert command_order(names) == "client_id,redirect_uri,state,code_challenge"
+    let callback = account_flow(AccountInput {
+        event: "callback", state: AccountSession { phase: "browser" }, facts: AccountEvent { received: true }
+    })
+    let exchange = callback.request[0]
+    assert exchange.command == "exchange" && exchange.form.len() == 6
+    assert exchange.form[0].source == "client" && exchange.form[1].source == "client"
+    assert exchange.form[2].key == "grant" && exchange.form[2].source == "request"
+    assert exchange.form[3].name == "code" && exchange.form[4].name == "redirect_uri"
+    assert exchange.form[5].key == "code_verifier" && exchange.form[5].source == "local"
+    let failure = account_flow(AccountInput { state: callback.state.clone(), event: "missingField" })
+    assert failure.action == "error" && !failure.state.waiting && failure.request.is_empty()
+    assert account_flow(AccountInput { state: failure.state, event: "missingField" }).commands.is_empty()
+    let refresh = account_flow(AccountInput { event: "choose", choice: 0,
+        state: AccountSession { phase: "menu", offered: ["subscriptions"] } })
+    let token = refresh.request[0]
+    assert token.form.len() == 4 && token.form[3].source == "stored"
+    assert token.form[3].key == "refresh" && token.form[3].name == "refresh_token"
+    assert token.authorization.is_empty() && token.pageSource.is_empty()
+}
+
+test "profile and subscription requests never send token forms" {
+    let input = AccountInput { event: "tokens", state: AccountSession { phase: "tokens" },
+        facts: AccountEvent { access: true, storedRefresh: true } }
+    let saved = account_flow(input)
+    assert saved.request[0].refreshSource == "stored" && saved.request[0].form.is_empty()
+    input.facts.refresh = true
+    let fresh = account_flow(input)
+    assert fresh.request[0].refreshSource == "local" && fresh.request[0].form.is_empty()
+    let page = account_flow(AccountInput { state: AccountSession { phase: "channels", youtube: true },
+        event: "channels", count: 2, more: true })
+    let next = account_flow(AccountInput { state: page.state, event: "choose", choice: 2 })
+    assert next.request[0].pageSource == "more" && next.request[0].pageKey == "pageToken"
+    assert next.request[0].refreshSource.is_empty() && next.request[0].form.is_empty()
+}

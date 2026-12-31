@@ -1,0 +1,85 @@
+namespace tubecore
+
+test "replay seeks before resuming and respects background restrictions" {
+    let e = TransportInput { event: "toggle", ended: true }
+    assert transport_input(e).commands.is_empty()
+    e.allowed = true
+    assert command_order(transport_input(e).commands) == "rewind,resume,refresh"
+    e.ended = false
+    assert command_order(transport_input(e).commands) == "resume,refresh"
+    e.playing = true
+    e.allowed = false
+    assert command_order(transport_input(e).commands) == "pause,refresh"
+    e.event = "mute"
+    assert transport_input(e).muted && command_order(transport_input(e).commands) == "sound,refresh"
+    e.muted = true
+    assert !transport_input(e).muted
+}
+
+test "only the tuner can consume the shuffle slot beyond the end of a queue" {
+    let e = TransportInput { event: "move", delta: -1, count: 2, backward: -2, forward: 2 }
+    assert command_order(transport_input(e).commands) == "beep"
+    e.delta = 1
+    assert transport_input(e).commands.is_empty()
+    e.live = true
+    let tune = transport_input(e)
+    assert tune.slot == 2 && command_order(tune.commands) == "station"
+    e.live = false
+    e.forward = 1
+    let play = transport_input(e)
+    assert play.slot == 1 && command_order(play.commands) == "video"
+}
+
+test "PiP and the Guide refresh together without painting the hidden player" {
+    let direct = refresh_plan(true,true,false,true,true,false,false)
+    assert direct.panel && direct.guide && direct.pulse && !direct.deck
+    let adaptive = refresh_plan(true,false,false,true,false,true,true)
+    assert adaptive.panel && !adaptive.guide && adaptive.pulse && !adaptive.deck
+    let mini = refresh_plan(true,true,true,false,false,false,true)
+    assert mini.mini && mini.guide && mini.pulse && !mini.panel
+    let loading = refresh_plan(false,true,false,false,false,false,false)
+    assert !loading.pulse && !loading.guide && loading.deck
+}
+
+test "scrubbing and PiP skips share decoder timestamp rounding and start bounds" {
+    let e = TransportInput { event: "seek", position: 254.5 }
+    let scrub = transport_input(e)
+    assert command_order(scrub.commands) == "seek" && scrub.target == 254.5
+    assert scrub.timestamp == "254.500"
+    e.offset = -300.0
+    assert transport_input(e).timestamp == "0.000"
+    e.offset = 0.4999
+    assert transport_input(e).timestamp == "255.000"
+    e.position = 1.0e16
+    assert transport_input(e).commands.is_empty()
+}
+
+test "detached PiP controllers cannot control a replacement video" {
+    assert sample_play(false,true) is .Ignore && sample_play(false,false) is .Ignore
+    assert sample_play(true,true) is .Resume && sample_play(true,false) is .Pause
+    assert sample_skip(false,9.0,5.0,45.0) is .None
+    assert !sample_resize(false,640,360) && sample_resize(true,640,360)
+    assert !sample_resize(true,0,360) && !sample_resize(true,640,-1)
+}
+
+test "sample PiP seeks share bounds across captioned and direct playback" {
+    assert (sample_skip(true,9.0,15.0,13.25) ?? -1.0) == 13.25
+    assert (sample_skip(true,9.0,15.0,0.0) ?? -1.0) == 24.0
+    assert (sample_skip(true,9.0,-15.0,13.25) ?? -1.0) == 0.0
+    assert sample_skip(true,9.0,1.0e16,0.0) is .None
+}
+
+test "visibility enforcement pauses both players during handoff and never auto resumes" {
+    for direct in [false,true] {
+        let input = TransportInput { event: "policy", direct }
+        let stop = transport_input(input)
+        assert stop.direct && stop.adaptive && command_order(stop.commands) == "pause"
+        input.allowed = true
+        assert transport_input(input).commands.is_empty()
+        for event in ["seek","toggle","mute"] {
+            input.event = event.clone()
+            let plan = transport_input(input)
+            assert plan.direct == direct && plan.adaptive != direct && !plan.commands.is_empty()
+        }
+    }
+}

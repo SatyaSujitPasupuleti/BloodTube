@@ -1,0 +1,31 @@
+namespace tubedesktop
+
+// Keep interactive keyword searches independent of background shelf jobs.
+// Tokens stay with the UI so late results pass through the usual stale check.
+enum Reply { Found(Vec<Video>), Failed(str) }
+
+fn keyword_plan(text: str, current: i64) -> tubecore.BrowsePlan {
+    tubecore.browse(tubecore.BrowseRequest {
+        current, tab: 3, limit: 16, queries: [], channel: "", search: text.clone()
+    })
+}
+
+fn keyword_reply(job: tubecore.ShelfFetch, move result: Reply) -> ShelfReply {
+    let reply = ShelfReply { token: job.token, index: job.index }
+    match result {
+        .Found(rows) => reply.rows = move rows
+        .Failed(message) => reply.error = move message
+    }
+    reply
+}
+
+fn worker(jobs: std.sync.Channel<str>, replies: std.sync.Channel<Reply>) needs { std.sys.Process } {
+    loop {
+        let query = (try jobs.recv()).ok() ?? return
+        let plan = keyword_plan(query,0)
+        let job = plan.inputs.pop() ?? return
+        let result = run_search(move job)
+        let reply: Reply = if result.rows.is_empty() { .Failed(result.error) } else { .Found(result.rows) }
+        let _ = replies.try_send(move reply)
+    }
+}

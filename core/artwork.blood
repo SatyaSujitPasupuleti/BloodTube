@@ -1,0 +1,21 @@
+namespace tubecore
+
+pub enum ArtworkAction { Clear, Display, Join, Fetch }
+pub enum ArtworkDelivery { Ignore, Release, Publish }
+
+pub fn artwork_url(id: str, preview: bool) -> str {
+    resource_url(id,if preview { .Preview } else { .Thumbnail })
+}
+
+// The native cache may evict between requests. Bind a view to the current
+// download only on a miss, even when the same view previously joined another.
+pub fn artwork_request(valid: bool, cached: bool, pending: bool, closed: bool) -> ArtworkAction {
+    if closed || !valid { return .Clear }
+    if cached { return .Display }
+    if pending { .Join } else { .Fetch }
+}
+
+pub fn artwork_delivery(current: bool, decoded: bool) -> ArtworkDelivery {
+    if !current { return .Ignore }
+    if decoded { .Publish } else { .Release }
+}

@@ -1,0 +1,387 @@
+namespace tubecore
+
+@derive(std.Json)
+pub struct Cue {
+    pub start: f64
+    pub end: f64
+    pub text: str
+}
+
+pub fn captions(input: [u8]) -> Vec<Cue> {
+    let cues: Vec<Cue> = []
+    let root = std.json.Value.parse_bytes(input) ?? return cues
+    let events = root.get_view("events") ?? return cues
+    if !events.is_array() { return cues }
+    let i: u64 = 0
+    while i < events.len() {
+        i += 1
+        let event = events.at_view(i-1) ?? continue
+        let time = event.get_view("tStartMs") ?? continue
+        let start = (time.as_f64() ?? continue) / 1000.0
+        let duration = if event.get_view("dDurationMs") is .Some(ms) { ms.as_f64() ?? 3000.0 } else { 3000.0 }
+        let parts = event.get_view("segs") ?? continue
+        if !parts.is_array() { continue }
+        let line = ""
+        let j: u64 = 0
+        while j < parts.len() {
+            j += 1
+            let part = parts.at_view(j-1) ?? continue
+            let value = part.get_view("utf8") ?? continue
+            line.push(value.as_str() ?? "")
+        }
+        if line.trim().len() == 0 { continue }
+        cues.push(Cue { start, end: start + duration / 1000.0, text: line.trim() })
+    }
+    cues.sort_by({a,b => if a.start < b.start { .Less } else if a.start > b.start { .Greater } else { .Equal }})
+    cues
+}
+
+@derive(std.Json)
+pub struct CaptionTrack {
+    pub key: str
+    pub title: str
+    pub url: str
+    pub automatic: bool
+}
+
+pub fn caption_sources() -> Vec<str> { ["subtitles","automatic_captions"] }
+
+// Preserve JSON3 fallback order per language and source. The host checks the URL
+// with its own parser before binding a native network request.
+pub fn caption_tracks(input: [u8]) -> Vec<CaptionTrack> {
+    let root = std.json.Value.parse_bytes(input) ?? return []
+    let result: Vec<CaptionTrack> = []
+    for kind in caption_sources() {
+        let langs = root.get_view(kind) ?? continue
+        if langs is .Object { keys, values } {
+            let j: u64 = 0
+            while j < keys.len() {
+                let code = keys.get(j)
+                let formats = values.get(j)
+                j += 1
+                if !formats.is_array() { continue }
+                let i: u64 = 0
+                while i < formats.len() {
+                    i += 1
+                    let row = formats.at_view(i-1) ?? break
+                    if field(row,"ext") != "json3" { continue }
+                    let url = field(row,"url")
+                    if !url.starts_with("https://") { continue }
+                    let name = field(row,"name")
+                    let title = if name.is_empty() { code.clone() } else { name.clone() }
+                    result.push(CaptionTrack { key: "$kind/$code", title, url, automatic: kind == "automatic_captions" })
+                }
+            }
+        }
+    }
+    result
+}
+
+// AppKit supplies shaped text dimensions in logical points.
+pub fn caption_layout(w: f64, h: f64, inset: f64, measured_w: f64, measured_h: f64, mut out: [f64]) {
+    if out.len() < 7 { return }
+    let width = std.num.min(w*0.87,std.f64.ceil(measured_w)+3.0)
+    let height = std.f64.ceil(measured_h)
+    out[0] = std.f64.round((w-width)/2.0)
+    out[1] = std.num.max(8.0,h-height-inset)
+    out[2] = width
+    out[3] = height
+    out[4] = std.num.clamp(w/43.0,17.0,34.0)
+    out[5] = w*0.87
+    out[6] = std.num.min(h*0.42,145.0)
+}
+
+@derive(std.Json)
+pub struct SubtitleOption {
+    pub handle: u64 = 0
+    pub checked: bool = false
+    pub key: str
+    pub title: str
+    pub automatic: bool = false
+}
+
+// Only the URL parser needs the signed address. The menu and all later
+// selection events use stable one-based handles, including across gaps.
+@derive(std.Json)
+pub struct CaptionCandidate {
+    pub option: SubtitleOption
+    pub url: str
+}
+
+pub fn caption_candidates(input: [u8]) -> Vec<CaptionCandidate> {
+    let result: Vec<CaptionCandidate> = []
+    for track in caption_tracks(input) {
+        let option = SubtitleOption {
+            handle: result.len()+1, key: track.key.clone(), title: track.title.clone(), automatic: track.automatic
+        }
+        result.push(CaptionCandidate { option, url: track.url.clone() })
+    }
+    result
+}
+
+@derive(std.Json)
+pub struct SubtitleSelection {
+    pub choices: Vec<SubtitleOption>
+    pub preferred: str
+}
+
+@derive(std.Json)
+pub struct SubtitleMenu {
+    pub tracks: Map<str,u64>
+    pub items: Vec<SubtitleOption>
+    pub selected: str = ""
+    pub enabled: bool
+    pub hint: str
+    pub group: str = ""
+}
+
+// The host supplies locale-sorted titles for URLs accepted by its parser.
+// A missing preference is off for this video only.
+pub fn subtitle_menu(selection: SubtitleSelection) -> SubtitleMenu {
+    // Locale order can differ from extractor order. Handles are assigned
+    // before sorting, so fallback URLs never outrank the first valid source.
+    let first = Map.new<str,u64>()
+    for option in selection.choices {
+        if option.key.is_empty() { continue }
+        let previous = first.get(option.key) ?? option.handle
+        if !first.contains(option.key) || option.handle < previous {
+            first.insert(option.key.clone(),option.handle)
+        }
+    }
+    let enabled = first.len() > 0
+    let selected = if first.contains(selection.preferred) { selection.preferred.clone() } else { "" }
+    let menu = SubtitleMenu {
+        tracks: move first
+        items: [SubtitleOption { key: "", title: "Off", checked: selected.is_empty() }]
+        enabled, selected
+        hint: if enabled { "Subtitles" } else { "No subtitle tracks available" }
+    }
+    let seen = Set.new<str>()
+    for option in selection.choices {
+        let handle = menu.tracks.get(option.key) ?? continue
+        if option.handle != handle || !seen.insert(option.key.clone()) { continue }
+        let item = option.clone()
+        item.checked = item.key == menu.selected
+        if item.automatic { menu.group = "Automatic captions" }
+        menu.items.push(item)
+    }
+    menu
+}
+
+// Selection generation distinguishes two requests for the same URL, even
+// when the same language is reselected before cancellation finishes.
+pub enum CaptionResult { Ignore, Install, Unavailable, Clear }
+
+pub fn caption_result(current: u64, token: u64, count: u64, timeout: bool) -> CaptionResult {
+    if token != current { return .Ignore }
+    if timeout { return .Clear }
+    if count == 0 { .Unavailable } else { .Install }
+}
+
+// A cue number is meaningful only for one track generation. A change of
+// destination needs a fresh presentation even when the text hasn't changed.
+@derive(Copy)
+pub enum CaptionTarget { Inline, Panel, Samples }
+
+@derive(Copy)
+pub struct CaptionState {
+    pub generation: u64 = 0
+    pub index: u64 = 0
+    pub target: CaptionTarget = .Inline
+}
+
+// Removing a destination invalidates its raster, not the inline cue.
+// A tick with no timing must still clear an outstanding picture caption.
+pub enum CaptionClock { Idle, Clear, Native, Direct }
+
+pub fn caption_clock(index: u64, timed: bool, direct: bool) -> CaptionClock {
+    if !timed { return if index == 0 { .Idle } else { .Clear } }
+    if direct { .Direct } else { .Native }
+}
+
+pub fn detach_caption(state: CaptionState) -> CaptionState {
+    CaptionState { generation: state.generation, index: state.index }
+}
+
+pub enum CaptionDelivery { None, Panel, Rasterize, Clear }
+
+pub struct CaptionFrame {
+    pub state: CaptionState
+    pub redraw: bool
+    pub delivery: CaptionDelivery = .None
+}
+
+pub fn caption_frame(previous: CaptionState, times: [f64], position: f64, generation: u64,
+                     floating: bool, panel: bool, inset_changed: bool) -> CaptionFrame {
+    let target: CaptionTarget = if !floating { .Inline } else if panel { .Panel } else { .Samples }
+    let index = cue(times,position)
+    let changed = previous.generation != generation || previous.index != index
+    // With no track the inline label may belong to a temporary error message.
+    let result = CaptionFrame {
+        state: CaptionState { generation, index, target }
+        redraw: !times.is_empty() && (changed || inset_changed)
+    }
+    match target {
+        .Inline => {}
+        .Panel => {
+            if changed || !(previous.target is .Panel) { result.delivery = .Panel }
+        }
+        .Samples => {
+            if index == 0 {
+                if previous.target is .Samples && previous.index != 0 { result.delivery = .Clear }
+            } else if changed || !(previous.target is .Samples) { result.delivery = .Rasterize }
+        }
+    }
+    result
+}
+
+// The same bitmap is blended into direct and adaptive frames. Reject an
+// oversized image before the renderer computes a byte offset into the frame.
+pub fn caption_raster(w: i64, h: i64, image_w: i64, image_h: i64, mut box: [i64]) -> bool {
+    if box.len() < 4 || w <= 0 || h <= 0 || image_w <= 0 || image_h <= 0 { return false }
+    let scale = std.num.min(w.to_f64()/1080.0,h.to_f64()/480.0)
+    let width = std.num.max(1.0,std.f64.round(image_w.to_f64()*scale)).to_i64()
+    let height = std.num.max(1.0,std.f64.round(image_h.to_f64()*scale)).to_i64()
+    let margin = std.num.max(1.0,std.f64.round(0.09*h.to_f64())).to_i64()
+    if width > w || height > h-margin { return false }
+    box[0] = (w-width)/2
+    box[1] = h-height-margin
+    box[2] = width
+    box[3] = height
+    true
+}
+
+// Text frame, font and measurement bounds, followed by background frame, radius and opacity.
+pub fn caption_paint(bitmap: bool, w: f64, h: f64, inset: f64, mw: f64, mh: f64, mut out: [f64]) {
+    if out.len() < 13 { return }
+    // Geometry-only callers use the original prefix. Both renderers request style too.
+    if out.len() >= 17 {
+        out[13] = 2.0 // Semibold
+        out[14] = -1.0 // White
+        out[15] = -2.0 // Black
+        out[16] = 1.0 // Center
+    }
+    if bitmap {
+        out[0] = 16.0
+        out[1] = 10.0
+        out[2] = std.f64.ceil(mw)+6.0
+        out[3] = std.f64.ceil(mh)+2.0
+        out[4] = 43.0
+        out[5] = 940.0
+        out[6] = 220.0
+        out[7] = 0.0
+        out[8] = 0.0
+        out[9] = out[2]+32.0
+        out[10] = out[3]+20.0
+        out[11] = 10.0
+        out[12] = 0.8
+    } else {
+        caption_layout(w,h,inset,mw,mh,mut out)
+        out[7] = out[0]-10.0
+        out[8] = out[1]-4.0
+        out[9] = out[2]+20.0
+        out[10] = out[3]+8.0
+        out[11] = 5.0
+        out[12] = 0.79
+    }
+}
+
+// An explicit choice can change the preference. Restoring an unavailable
+// language or receiving a failed response only affects the current video.
+@derive(std.Json)
+pub struct TrackState {
+    pub key: str = ""
+    pub generation: u64 = 0
+    pub pending: bool = false
+    pub warning: bool = false
+}
+
+@derive(std.Json)
+pub struct TrackEvent {
+    pub state: TrackState = TrackState {}
+    pub event: str
+    pub key: str = ""
+    pub available: bool = false
+    pub token: u64 = 0
+    pub count: u64 = 0
+}
+
+@derive(std.Json)
+pub struct TrackUpdate {
+    pub commands: Vec<str> = []
+    pub active: bool = false
+    pub state: TrackState
+    pub action: str = "ignore"
+    pub preference: str = ""
+    pub message: str = ""
+    pub inset: u64 = 0
+    pub seconds: u64 = 0
+}
+
+pub fn track_step(event: TrackEvent) -> TrackUpdate {
+    let update = track_transition(event)
+    update.active = !update.state.key.is_empty()
+    if update.action == "ignore" { return update }
+    if !update.preference.is_empty() { update.commands.push(update.preference.clone()) }
+    update.commands.push("button")
+    if event.state.pending {
+        update.commands.push(if event.event == "response" { "release" } else { "cancel" })
+    }
+    update.commands.push("clear")
+    if update.action == "install" || update.action == "warn" || update.action == "fetch" {
+        update.commands.push(update.action.clone())
+    }
+    update
+}
+
+priv fn track_transition(event: TrackEvent) -> TrackUpdate {
+    let step = TrackUpdate { state: event.state.clone() }
+    if event.event == "choose" || event.event == "restore" {
+        if event.event == "choose" && !event.key.is_empty() && !event.available { return step }
+        let key = if event.available { event.key.clone() } else { "" }
+        let pending = !key.is_empty()
+        if event.event == "choose" { step.preference = if pending { "save" } else { "remove" } }
+        step.state = TrackState { key, pending, generation: event.state.generation+1 }
+        step.action = if pending { "fetch" } else { "off" }
+        return step
+    }
+    let timeout = event.event == "timeout"
+    if timeout {
+        if !event.state.warning { return step }
+    } else if event.event != "response" || !event.state.pending { return step }
+    match caption_result(event.state.generation,event.token,event.count,timeout) {
+        .Ignore => {}
+        .Install => {
+            step.state.pending = false
+            step.action = "install"
+        }
+        .Unavailable => {
+            step.state = TrackState { generation: event.state.generation+1, warning: true }
+            step.action = "warn"
+            step.message = "Subtitles unavailable for this track"
+            step.inset = 95
+            step.seconds = 3
+        }
+        .Clear => {
+            step.state.warning = false
+            step.action = "clear"
+        }
+    }
+    step
+}
+
+@derive(std.Json)
+pub struct CaptionSheet {
+    pub times: Vec<f64> = []
+    pub lines: Vec<str> = []
+}
+
+pub fn caption_sheet(input: [u8]) -> CaptionSheet {
+    let sheet = CaptionSheet {}
+    for cue in captions(input) {
+        sheet.times.push(cue.start)
+        sheet.times.push(cue.end)
+        sheet.lines.push(cue.text.clone())
+    }
+    sheet
+}

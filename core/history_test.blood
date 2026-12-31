@@ -1,0 +1,74 @@
+namespace tubecore
+
+test "history keeps pinned Featured through eviction and restores the last search on Back" {
+    let event = HistoryEvent { history: BrowserHistory {}, action: "load", capture: true,
+        visit: Visit { tab: 0, target: 3, populated: true, query: "", creator: "",
+                       url: "", message: "", offset: 17.0, depth: 0 } }
+    let first = history_update(event,true)
+    assert first.store == 1 && first.history.featured.len() == 1
+    event.history = first.history.clone()
+    event.visit.tab = 3
+    let i: u64 = 0
+    while i < 13 {
+        event.visit.query = "search $i"
+        event.history = history_update(event,true).history
+        i += 1
+    }
+    assert event.history.pages.len() == 12 && event.history.pages[0].handle == 3
+    event.action = "featured"
+    event.visit.target = 0
+    event.visit.query = "current"
+    let home = history_update(event,true)
+    assert home.restore[0].handle == 1 && home.restore[0].page.offset == 17.0
+    event.action = "back"
+    event.history = home.history.clone()
+    let back = history_update(event,true)
+    assert back.restore[0].page.search == "current" && back.history.pages.len() == 11
+    assert back.commands.len() == 5 && back.commands[0] == "context" && back.commands[1] == "bind"
+    assert back.commands[2] == "select" && back.commands[3] == "render" && back.commands[4] == "scroll"
+    event.action = "clear"
+    let clear = history_update(event,true)
+    assert clear.history.featured.is_empty() && clear.history.pages.is_empty() && clear.retain.is_empty()
+}
+
+test "Back reloads partially completed shelves and restores completed flags by value" {
+    let event = HistoryEvent { history: BrowserHistory {}, action: "load", capture: true,
+        finished: [true,false], visit: Visit { tab: 0, target: 3, populated: true, query: "", creator: "",
+            url: "", message: "", offset: 0.0, depth: 0 } }
+    let partial = history_update(event,true)
+    assert partial.history.featured.is_empty()
+    event.finished[1] = true
+    let complete = history_update(event,true)
+    event.action = "back"
+    event.history = partial.history
+    let loading = history_update(event,true)
+    assert loading.commands.len() == 2 && loading.commands[1] == "reload"
+    assert !loading.restore[0].finished[1]
+    event.history = complete.history
+    let cached = history_update(event,true)
+    assert cached.commands[1] == "bind" && cached.restore[0].finished[1]
+}
+
+test "history only retains reusable result handles and copies a pin once" {
+    let visit = Visit { tab: 0, target: 3, populated: true, query: "", creator: "",
+                       url: "", message: "", offset: 27.0, depth: 0 }
+    let event = HistoryEvent { history: BrowserHistory {}, action: "load", capture: true,
+        visit, finished: [true], preview: [ShelfItem { group: 0, row: 0 }] }
+    let home = history_update(event,true)
+    assert home.store == 1 && home.retain.is_empty()
+    event.history = home.history
+    event.visit.tab = 3
+    event.finished = [false]
+    let partial = history_update(event,true)
+    assert partial.store == 0 && partial.retain.len() == 1 && partial.retain[0] == 1
+    assert partial.history.pages[1].preview.is_empty() && partial.history.pages[1].page.offset == 27.0
+    event.history = partial.history
+    event.visit.tab = 7
+    event.finished = []
+    let tv = history_update(event,true)
+    assert tv.store == 0 && tv.retain.len() == 1 && tv.history.pages[2].page.plan.reload
+    event.history = tv.history
+    event.visit.tab = 3
+    let complete = history_update(event,true)
+    assert complete.store == 2 && complete.retain.len() == 1 && complete.retain[0] == 1
+}

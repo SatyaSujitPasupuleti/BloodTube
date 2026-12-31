@@ -1,0 +1,88 @@
+namespace tubecore
+
+test "channel IDs and comment inputs reject malformed identifiers" {
+    assert channel_id(std.bytes.of_str("UCSMOQeBJ2RAnuFungnQOxLg"))
+    assert !channel_id(std.bytes.of_str("UCSMOQeBJ2RAnuFungnQOxL/"))
+    assert comment_args("--option").is_empty()
+}
+
+test "catalog timestamps distinguish live and missing duration" {
+    assert duration(0,true) == "LIVE" && duration(0,false) == ""
+    assert duration(65,false) == "1:05" && duration(3601,false) == "1:00:01"
+}
+
+test "comment response preserves server ordering and excludes replies" {
+    let data = std.bytes.of_str("{\"id\":\"00000000001\",\"comments\":[{\"parent\":\"123\",\"text\":\"reply\"},{\"text\":\"example\"}]}")
+    assert comments(data,"00000000001") == "[{\"text\":\"example\"}]"
+    assert comments(data,"00000000002") == ""
+    assert comments(std.bytes.of_str("{\"id\":\"a\",\"comments\":[]}"),"a") == ""
+}
+
+test "live rotation excludes premieres and keeps the first eligible occurrence" {
+    let data = std.bytes.of_str("[{\"id\":\"00000000001\",\"is_live\":true},{\"id\":\"00000000001\"},{\"id\":\"00000000001\"},{\"id\":\"00000000002\",\"live_status\":\"is_upcoming\"}]")
+    let rows = recorded(data)
+    assert rows.len() == 1 && rows[0] == 1
+}
+
+test "raw media rows preserve source positions and reject DRM tracks" {
+    let data = std.bytes.of_str("[null,{\"url\":1,\"protocol\":\"https\",\"has_drm\":true},{\"url\":2,\"protocol\":\"https\",\"height\":\"1080\",\"tbr\":4500.25}]")
+    let rows = formats(data)
+    assert rows.len() == 3 && !rows[1].direct && rows[2].direct
+    assert rows[2].rate == 4500.25 && rows[2].height == 1080
+}
+
+test "resource destinations use validated identifiers and the correct image rendition" {
+    assert resource_url("abcdefghijk",.Watch) == "https://www.youtube.com/watch?v=abcdefghijk"
+    assert resource_url("abcdefghijk",.Thumbnail) == "https://i.ytimg.com/vi/abcdefghijk/mqdefault.jpg"
+    assert resource_url("abcdefghijk",.Preview) == "https://i.ytimg.com/vi/abcdefghijk/hqdefault.jpg"
+    assert resource_url("abcdefghijk",.Uploads).is_empty()
+    assert resource_url("abc/efghijk",.Preview).is_empty()
+}
+
+test "extractor requests keep comment and playback deadlines separate" {
+    let request = comment_request("aqz-KE-bpKQ")
+    assert request.seconds == 30 && !request.args.is_empty()
+    assert comment_request("--arbitrary-option").args.is_empty()
+    assert media_request("aqz-KE-bpKQ",false).seconds == 45
+    assert media_request("",true).failure == "Missing video or search request."
+}
+
+test "station rotation shuffles eligible source indexes and avoids the previous video" {
+    let input = std.bytes.of_str("{\"last\":\"00000000001\",\"items\":[{\"id\":\"00000000001\"},{\"id\":\"00000000001\"},{\"id\":\"00000000002\"}],\"draws\":[0,0,1,0,2,1]}")
+    let order = station_rotation(input)
+    assert order.len() == 2 && order[0] == 2 && order[1] == 0
+}
+
+test "missing extractor input keeps the request error even when no process launches" {
+    let missing = media_request("",false)
+    assert missing.unavailable == missing.failure && missing.args.is_empty()
+    let valid = media_request("ytsearch1:science",true)
+    assert valid.unavailable != valid.failure
+}
+
+test "rotation asks for a spare only when a previous clip survives filtering" {
+    let request = std.bytes.of_str(r#"{"items":[{"id":"00000000001"},{"id":"00000000001"},{"id":"00000000002"},{"id":"00000000003","is_live":true}],"last":"00000000001"}"#)
+    let plan = prepare_rotation(request)
+    assert plan.indices.len() == 2 && plan.indices[1] == 2
+    assert plan.bounds.len() == 3 && plan.bounds[0] == 1 && plan.bounds[1] == 2 && plan.bounds[2] == 1
+    let result = finish_rotation(move plan,[0,1,0])
+    assert result.len() == 2 && result[0] == 2 && result[1] == 0
+    let fresh = prepare_rotation(std.bytes.of_str(r#"{"items":[{"id":"00000000001"},{"id":"00000000002"}]}"#))
+    assert fresh.bounds.len() == 2
+    assert finish_rotation(move fresh,[0]).is_empty()
+    let single = prepare_rotation(std.bytes.of_str(r#"{"items":[{"id":"00000000001"}]}"#))
+    assert single.bounds.is_empty() && finish_rotation(move single,[]).len() == 1
+}
+
+test "rotation retries are deterministic and avoid replaying the last clip" {
+    let deck = CachedDeck { ids: ["a","b","c","d"], last: "c" }
+    let seed: u64 = 0
+    let replay: u64 = 0
+    let first = shuffle_rotation(mut seed,cached_rotation(deck))
+    let second = shuffle_rotation(mut replay,cached_rotation(deck))
+    assert seed == replay && seed > 0
+    assert first.len() == 4 && first[0] != 2
+    for index in first { assert index < 4 }
+    assert first.contains(0) && first.contains(1) && first.contains(2) && first.contains(3)
+    assert std.json.encode(first) == std.json.encode(second)
+}

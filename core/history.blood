@@ -1,0 +1,103 @@
+namespace tubecore
+
+// Each page holds a handle to the original result arrays. No thumbnail,
+// raw metadata or native object enters the history reducer.
+@derive(std.Json)
+pub struct HistoryEntry {
+    pub handle: u64
+    pub preview: Vec<ShelfItem> = []
+    pub finished: Vec<bool> = []
+    pub page: PageState
+}
+
+@derive(std.Json)
+pub struct BrowserHistory {
+    pub pages: Vec<HistoryEntry> = []
+    pub featured: Vec<HistoryEntry> = []
+    pub next: u64 = 1
+}
+
+@derive(std.Json)
+pub struct HistoryEvent {
+    pub current: i64 = 0
+    pub history: BrowserHistory
+    pub action: str
+    pub capture: bool
+    pub preview: Vec<ShelfItem> = []
+    pub finished: Vec<bool> = []
+    pub visit: Visit
+}
+
+@derive(std.Json)
+pub struct HistoryUpdate {
+    pub request: i64 = 0
+    pub history: BrowserHistory
+    pub retain: Vec<u64> = []
+    pub restore: Vec<HistoryEntry> = []
+    pub commands: Vec<str> = []
+    pub store: u64 = 0
+}
+
+pub fn history_update(event: HistoryEvent, complete: bool) -> HistoryUpdate {
+    let result = HistoryUpdate { history: event.history.clone(), request: event.current }
+    if event.action == "clear" { return HistoryUpdate { history: BrowserHistory {}, request: event.current } }
+    if event.action == "back" {
+        if !result.history.pages.is_empty() {
+            let entry = result.history.pages.pop() ?? return result
+            result.restore.push(entry)
+        }
+    } else {
+        if event.action == "featured" { result.restore = event.history.featured.clone() }
+        if event.capture {
+            let visit = event.visit.clone()
+            visit.depth = result.history.pages.len()
+            let page = page_state(visit,complete && !event.finished.contains(false))
+            if page.plan.save {
+                // Reloadable entries need their navigation context only.
+                if !page.plan.reload {
+                    result.store = result.history.next
+                    result.history.next += 1
+                }
+                if page.evict {
+                    let pages: Vec<HistoryEntry> = []
+                    let i: u64 = 1
+                    while i < result.history.pages.len() {
+                        pages.push(result.history.pages[i].clone())
+                        i += 1
+                    }
+                    result.history.pages = pages
+                }
+                let entry = HistoryEntry { handle: result.store, page, finished: event.finished.clone() }
+                if result.store != 0 { entry.preview = event.preview.clone() }
+                if entry.page.plan.pin { result.history.featured = [entry.clone()] }
+                result.history.pages.push(entry)
+            }
+        }
+        if event.action == "load" && event.visit.target == 0 { result.history.featured = [] }
+    }
+    if !result.restore.is_empty() {
+        let plan = result.restore[0].page.plan
+        if !plan.live { result.commands.push("context") }
+        if plan.reload {
+            if result.restore[0].page.section == 0 { result.history.featured = [] }
+            result.commands.push("reload")
+        } else {
+            result.request += 1
+            result.commands.push("bind")
+            if !plan.library.is_empty() { result.commands.push("library") }
+            result.commands.push("select")
+            result.commands.push("render")
+            result.commands.push("scroll")
+        }
+    }
+    // Copy existing handles once. A pinned page can outlive stack eviction.
+    for entry in result.history.pages {
+        if entry.handle != 0 && entry.handle != result.store { result.retain.push(entry.handle) }
+    }
+    for entry in result.history.featured {
+        if entry.handle != 0 && entry.handle != result.store && !result.retain.contains(entry.handle) {
+            result.retain.push(entry.handle)
+        }
+    }
+    result
+}

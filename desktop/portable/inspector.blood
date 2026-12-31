@@ -1,0 +1,144 @@
+namespace tubedesktop
+
+struct InfoJob {
+    id: str
+    epoch: u64
+    token: u64
+    request: tubecore.ExtractRequest
+}
+
+struct InfoReply {
+    id: str
+    epoch: u64
+    token: u64
+    metadata: Option<tubecore.InspectorPlan> = .None
+    comments: str = ""
+}
+
+struct Details {
+    epoch: u64 = 0
+    session: tubecore.InspectorSession = tubecore.InspectorSession {}
+    view: Option<tubecore.Inspector> = .None
+    job: Option<InfoJob> = .None
+    opening: bool = false
+    error: str = ""
+}
+
+fn info_worker(jobs: std.sync.Channel<InfoJob>, replies: std.sync.Channel<InfoReply>) needs { std.sys.Process } {
+    loop {
+        let job = (try jobs.recv()).ok() ?? return
+        loop {
+            let newer = std.Result.ok(jobs.try_recv()) ?? break
+            job = move newer
+        }
+        let output = extract_text(job.request) ?? ""
+        let reply = InfoReply { id: job.id, epoch: job.epoch, token: job.token }
+        if reply.token == 0 { reply.metadata = tubecore.inspect_watch(reply.id,output) }
+        else { reply.comments = tubecore.comments(std.bytes.of_str(output),reply.id) }
+        let _ = replies.try_send(move reply)
+    }
+}
+
+// The discussion token is local to one inspector. The epoch distinguishes
+// opening the same video twice while the original worker is still running.
+fn details_open(details: Details) -> bool {
+    details.opening || !details.error.is_empty() || details.view is .Some(_)
+}
+
+fn close_details(mut s: State) {
+    s.details = Details { epoch: s.details.epoch+1 }
+}
+
+fn details_event(mut s: State, event: str) {
+    if event == "open" {
+        if !tubecore.video_id(s.playing) { return }
+        close_details(mut s)
+        s.details.opening = true
+        s.details.job = .Some(InfoJob {
+            id: s.playing.clone(), epoch: s.details.epoch, token: 0,
+            request: tubecore.watch_request(s.playing)
+        })
+        return
+    }
+    let plan = tubecore.inspector_event(tubecore.InspectorEvent {
+        event: if event == "close" { "dismiss" } else { event.clone() }, state: s.details.session.clone()
+    },std.json.Value.Null)
+    apply_details(mut s,move plan)
+}
+
+fn receive_details(mut s: State, move reply: InfoReply) {
+    if reply.epoch != s.details.epoch || reply.id != s.playing { return }
+    if reply.token == 0 {
+        if !s.details.opening { return }
+        s.details.opening = false
+        if reply.metadata is .Some(plan) {
+            apply_details(mut s,move plan)
+        } else { s.details.error = "Video information could not be loaded." }
+        return
+    }
+    let plan = tubecore.inspect_comments(s.details.session.clone(),reply.id,reply.token,reply.comments)
+    apply_details(mut s,move plan)
+}
+
+priv fn apply_details(mut s: State, move plan: tubecore.InspectorPlan) {
+    s.details.session = plan.state
+    if (try plan.views.pop()).ok() is .Some(view) { s.details.view = .Some(move view) }
+    for command in plan.commands {
+        match command {
+            "fetch" => {
+                let request = plan.requests.pop() ?? return
+                s.details.job = .Some(InfoJob {
+                    id: s.details.session.id.clone(), token: s.details.session.discussion.generation,
+                    epoch: s.details.epoch, request
+                })
+            }
+            "dismiss" => close_details(mut s)
+            "channel" => visit_creator(mut s,Video {
+                id: s.playing.clone(), title: "", author: plan.title.clone(), creator: plan.channel.clone()
+            })
+            _ => {}
+        }
+    }
+}
+
+fn draw_details(details: Details, mut v: ui.View<Msg>) {
+    let standard = v.style(key_material(false,false))
+    let active = v.style(key_material(true,true))
+    if details.view is .Some(view) {
+        v.row("tabs",ui.Box { gap: 8.0 }) { mut v =>
+            let i: u64 = 0
+            for tab in view.tabs {
+                v.button_styled("tab$i",tab,if i == view.selectedTab { active } else { standard },.Info(view.tabEvents[i].clone()))
+                i += 1
+            }
+            for key in view.buttons {
+                if !key.enabled || (key.action == "retry" && !view.retry) { continue }
+                let label = if key.action == "close" { key.hint.clone() } else { key.title.clone() }
+                v.button_styled(key.action,label,standard,.Info(key.action.clone()))
+            }
+        }
+        v.scroll(view.label,ui.Box { h: .Fill, gap: 6.0 }) { mut v =>
+            for label in view.labels {
+                if label.text.is_empty() { continue }
+                let style = v.style(ui.Style { font: ui.Font { size_pt: label.pointSize.to_f32() } })
+                v.text_box(label.role,label.text,.Fill,.Hug,style)
+            }
+            let i: u64 = 0
+            for line in view.lines {
+                let style = v.style(ui.Style {
+                    font: ui.Font { size_pt: line.size.to_f32() },
+                    color: if line.color == -9 { .Some(ui.Color.from_rgb(0xb5c4d3,1.0)) } else { .None }
+                })
+                v.text_box("paragraph$i",line.text,.Fill,.Hug,style)
+                i += 1
+            }
+        }
+    } else {
+        if details.opening { v.text("waiting","Loading video information…",ui.StyleId.none()) }
+        else {
+            v.text("error",details.error,ui.StyleId.none())
+            v.button_styled("retry","Retry",standard,.Info("open"))
+        }
+        v.button_styled("dismiss","Close video details",standard,.Info("dismiss"))
+    }
+}

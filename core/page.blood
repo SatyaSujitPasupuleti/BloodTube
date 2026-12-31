@@ -1,0 +1,184 @@
+namespace tubecore
+
+@derive(std.Json)
+pub struct RowSource {
+    pub stats: str = ""
+    pub runtime: str = ""
+    pub id: str
+    pub channel: str
+    pub channelID: str
+    pub title: str
+}
+
+@derive(std.Json)
+pub struct TileView {
+    pub queueIndex: u64
+    pub frame: Vec<f64>
+    pub label: str
+    pub author: str
+    pub info: str
+    pub runtime: str
+    pub favorite: bool
+}
+
+@derive(std.Json)
+pub struct PageInput {
+    pub request: ShelfRequest
+    pub sources: Vec<Vec<RowSource>> = []
+    pub saved: Vec<str> = []
+    pub followed: Vec<str> = []
+    pub finished: Vec<bool>
+    pub message: str
+    pub width: f64
+    pub height: f64
+}
+
+@derive(std.Json)
+pub struct ShelfView {
+    pub placeholder: bool
+    pub subscriptionTarget: Vec<ShelfItem> = []
+    pub title: str
+    pub items: Vec<TileView>
+    pub identifier: str
+    pub subscription: bool
+    pub message: str
+    pub header: Vec<f64>
+    pub link: Vec<f64>
+    pub content: Vec<f64>
+    pub subscriptionTitle: str
+}
+
+// Use one face for both the measured title and the actual draw command.
+priv fn shelf_title_size() -> u64 { 19 }
+priv fn shelf_title_weight() -> u64 { 3 }
+
+@derive(std.Json)
+pub struct ShelfPage {
+    pub subscriptionKeys: Vec<ButtonSpec> = [ButtonSpec {
+        action: "subscription", title: "Subscribe", event: "follow",
+        captionKey: "subscriptionTitle", hint: "Local subscription on this Mac"
+    }]
+    pub queue: Vec<ShelfItem>
+    pub primary: str
+    pub titleSize: u64 = shelf_title_size()
+    pub titleWeight: u64 = shelf_title_weight()
+    pub emptySize: u64 = 15
+    pub emptyWeight: u64 = 0
+    pub emptyColor: u64 = 0x526278
+    pub groups: Vec<ShelfView>
+    pub creator: bool
+    pub links: Vec<ButtonSpec>
+    pub bounds: Vec<f64>
+}
+
+pub fn shelf_page(input: PageInput, hero: bool) -> ShelfPage {
+    let groups: Vec<ShelfView> = []
+    // Queue slots refer to native handles, including duplicate IDs on
+    // different shelves. Empty sections never consume a slot.
+    let queue: Vec<ShelfItem> = []
+    let y = 0.0
+    let w = input.width
+    let section = input.request.section
+    let request = input.request.clone()
+    let creator = section == 6
+    request.ids = []
+    for group in input.sources {
+        let ids: Vec<str> = []
+        for source in group { ids.push(source.id.clone()) }
+        request.ids.push(ids)
+    }
+    let favorites = Set.new<str>()
+    for id in input.saved { let _ = favorites.insert(id.clone()) }
+    let channels = Set.new<str>()
+    for id in input.followed { let _ = channels.insert(id.clone()) }
+    for shelf in shelves(request,hero) {
+        let header: Vec<f64> = [0.0,y,w,30.0]
+        y += 30.0
+        let message = ""
+        let row = 132.0
+        let height = shelf.items.len().to_f64()*row
+        let content: Vec<f64> = [0.0,y,w,height]
+        if shelf.items.is_empty() {
+            let done = shelf.index >= 0 && shelf.index.to_u64() < input.finished.len() && input.finished[shelf.index.to_u64()]
+            message = if section != 0 { input.message.clone() } else if done { "No results available" } else { "Loading…" }
+            content = [24.0,y+24.0,w-48.0,40.0]
+            height = 100.0
+        }
+        let items: Vec<TileView> = []
+        let subscribed = false
+        for position in shelf.items {
+            let source = input.sources[position.group][position.row].clone()
+            if items.is_empty() { subscribed = channels.contains(source.channelID) }
+            let queueIndex = queue.len()
+            queue.push(position.clone())
+            items.push(TileView {
+                queueIndex, frame: [0.0,items.len().to_f64()*row,w,row]
+                label: if creator { source.channel.clone() } else { source.title.clone() }
+                author: if source.channel.is_empty() { "View channel" } else { source.channel.clone() }
+                info: if creator { "View channel videos" } else { source.stats.clone() }
+                runtime: source.runtime.clone()
+                favorite: favorites.contains(source.id)
+            })
+        }
+        groups.push(ShelfView {
+            placeholder: items.is_empty()
+            title: shelf.title.clone(), identifier: if shelf.index < 0 { "mix" } else { "list" }
+            subscription: section == 4 && !shelf.items.is_empty(), items,
+            subscriptionTarget: if section == 4 && !shelf.items.is_empty() { [shelf.items[0].clone()] } else { [] }
+            header, link: [w-155.0,0.0,134.0,30.0], message, content,
+            subscriptionTitle: if subscribed { "Unsubscribe" } else { "Subscribe" }
+        })
+        y += height
+    }
+    ShelfPage { queue, groups, creator, primary: if creator { "author" } else { "selectVideo" }, links: tile_links(creator), bounds: [0.0,0.0,w,std.num.max(y,input.height)] }
+}
+
+// The platform projects only display metadata. Keep positional correspondence
+// with its object arrays even when an extractor field is missing or null.
+pub fn page_document(input: [u8], hero: bool) -> str {
+    let root = std.json.Value.parse_bytes(input) ?? return ""
+    let layout = root.get_view("layout") ?? return ""
+    let page = std.json.decode<PageInput>(layout.encode()) ?? return ""
+    let groups = root.get_view("rows") ?? return ""
+    if !groups.is_array() { return "" }
+    if root.get_view("saved") is .Some(entries) {
+        page.saved = index_entries(entries,library_identity("Saved"),"").ids
+    }
+    if root.get_view("followed") is .Some(entries) {
+        page.followed = index_entries(entries,library_identity("BoxSets"),"").ids
+    }
+    page.sources = display_rows(groups)
+    std.json.encode(shelf_page(page,hero))
+}
+
+pub fn display_rows(groups: std.json.Value) -> Vec<Vec<RowSource>> {
+    let result: Vec<Vec<RowSource>> = []
+    let i: u64 = 0
+    while i < groups.len() {
+        let rows = groups.at_view(i) ?? return []
+        let sources: Vec<RowSource> = []
+        let j: u64 = 0
+        while rows.is_array() && j < rows.len() {
+            let row = rows.at_view(j) ?? return []
+            sources.push(display_row(row))
+            j += 1
+        }
+        result.push(sources)
+        i += 1
+    }
+    result
+}
+
+// The host may supply localized digits. Headless and portable clients
+// can project a raw extractor row without passing through Foundation.
+fn display_row(row: std.json.Value) -> RowSource {
+    let views = row.get_view("view_count") ?? row.get_view("viewValue") ?? std.json.Value.Null
+    let count = views.as_i64() ?? -1
+    let formatted = field(row,"viewText")
+    RowSource {
+        stats: detail_count(count,if formatted.is_empty() { "$count" } else { formatted },"view")
+        runtime: video_duration(number_field(row,"duration").to_i64(),field(row,"live_status"))
+        id: field(row,"id"), channel: field(row,"channel"),
+        channelID: field(row,"channel_id"), title: field(row,"title")
+    }
+}

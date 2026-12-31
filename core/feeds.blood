@@ -1,0 +1,248 @@
+namespace tubecore
+
+@derive(std.Json)
+pub struct FeedSelection {
+    pub prompt: bool
+    pub tab: i64 = 0
+    pub statusColor: i64
+    pub names: Vec<str>
+    pub queries: Vec<str>
+    pub valid: bool
+    pub overflow: bool
+    pub status: str
+}
+
+// Preserve custom names for display. Only preset titles expand into queries.
+pub fn feeds(base: [str], text: str, television: bool) -> FeedSelection {
+    let model = browser(false)
+    let names: Vec<str> = []
+    let seen = Set.new<str>()
+    for name in base {
+        names.push(name.clone())
+        let _ = seen.insert(std.text.lower(name))
+    }
+    for part in text.split(",") {
+        let name = part.trim()
+        if !name.is_empty() && seen.insert(std.text.lower(name)) {
+            names.push(name.clone())
+        }
+    }
+    if television && names.is_empty() { names = model.channels.clone() }
+    let queries: Vec<str> = []
+    for name in names {
+        let query = name.clone()
+        for preset in model.topics {
+            if preset.title == name { query = preset.query.clone(); break }
+        }
+        queries.push(query)
+    }
+    let count = names.len()
+    let overflow = !television && count > 6
+    let status = if overflow { "Remove ${count-6} to continue" } else if television { "$count channels" } else { "$count of 6 selected" }
+    FeedSelection {
+        names, queries, valid: count > 0 && !overflow, overflow, status
+        prompt: !television && count == 0
+        statusColor: if overflow { 0xa8211b } else { 0x38516d }
+    }
+}
+
+@derive(std.Json)
+pub struct ShelfRequest {
+    pub ids: Vec<Vec<str>> = []
+    pub titles: Vec<str>
+    pub depth: u64
+    pub section: i64
+    pub channel: str
+    pub terms: str
+    pub caption: str
+}
+
+@derive(std.Json)
+pub struct ShelfItem { pub group: u64, pub row: u64 }
+
+@derive(std.Json)
+pub struct Shelf {
+    pub index: i64
+    pub title: str
+    pub items: Vec<ShelfItem> = []
+}
+
+pub fn shelves(request: ShelfRequest, hero: bool) -> Vec<Shelf> {
+    let result: Vec<Shelf> = []
+    let used = Set.new<str>()
+    let depth = request.depth
+    if request.section == 0 && request.ids.len() > 1 && depth > 0 {
+        let tokens = Map.new<str,u64>()
+        let ids: Vec<u64> = []
+        for group in request.ids {
+            let row: u64 = 0
+            while row < depth {
+                if row >= group.len() || group[row].is_empty() {
+                    ids.push(0)
+                } else {
+                    let key = group[row]
+                    if !tokens.contains(key) { tokens.insert(key.clone(), tokens.len()+1) }
+                    ids.push(tokens.get(key) ?? 0)
+                }
+                row += 1
+            }
+        }
+        let order: [u64; 12] = [0; 12]
+        let count = featured(ids,depth,mut order)
+        let mix = Shelf { index: -1, title: "For You" }
+        let i: u64 = 0
+        while i < count {
+            let group = order[i] / depth
+            let row = order[i] % depth
+            let _ = used.insert(request.ids[group][row].clone())
+            mix.items.push(ShelfItem { group, row })
+            i += 1
+        }
+        if count > 0 { result.push(mix) }
+    }
+    let i: u64 = 0
+    for group in request.ids {
+        let title = if request.section == 0 && i < request.titles.len() { request.titles[i].clone() }
+            else if request.section == 4 { request.channel.clone() }
+            else if request.section == 3 { "Results for “${request.terms}”" }
+            else { request.caption.clone() }
+        let shelf = Shelf { index: i.to_i64(), title }
+        let j: u64 = 0
+        for key in group {
+            if !hero || !used.contains(key) { shelf.items.push(ShelfItem { group: i, row: j }) }
+            j += 1
+        }
+        // Keep loading rows and the entire history, even beyond the mix depth.
+        if group.is_empty() || !shelf.items.is_empty() { result.push(shelf) }
+        i += 1
+    }
+    result
+}
+
+@derive(std.Json)
+pub struct TopicPanel {
+    pub large: bool = true
+    pub title: str = "BloodTube"
+    pub background: i64 = 0xe7ecf2
+    pub panelFrame: Vec<u64>
+    pub labels: Vec<LabelSpec>
+    pub actions: Vec<ButtonSpec>
+    pub fieldFrame: Vec<u64>
+    pub placeholder: str
+    pub buttons: Vec<ButtonSpec>
+    pub custom: str
+    pub defaults: Vec<str>
+}
+
+pub fn topic_panel(stored: Vec<str>, editing: bool) -> TopicPanel {
+    let buttons: Vec<ButtonSpec> = []
+    let presets = Set.new<str>()
+    let defaults: Vec<str> = []
+    for entry in browser(false).topics {
+        let n = buttons.len()
+        let _ = presets.insert(entry.title.clone())
+        if n < 3 { defaults.push(entry.title.clone()) }
+        buttons.push(ButtonSpec {
+            action: "preset", event: "chooseTopic", styleRole: -2, toggle: true, title: entry.title.clone(), selected: stored.contains(entry.title),
+            frame: [30+182*(n%3),98+44*(n/3),175,40]
+        })
+    }
+    let custom = ""
+    for name in stored {
+        if presets.contains(name) { continue }
+        if !custom.is_empty() { custom.push(", ") }
+        custom.push(name)
+    }
+    TopicPanel {
+        buttons, custom, defaults,
+        panelFrame: [0, 0, 600, 452],
+        labels: topic_labels(), actions: topic_actions(editing),
+        fieldFrame: [30,310,540,30], placeholder: "e.g. film photography, woodworking"
+    }
+}
+
+@derive(std.Json)
+pub struct FeedDialog {
+    pub mode: str
+    pub panelFrame: Vec<u64>
+    pub fieldFrame: Vec<u64>
+    pub buttons: Vec<ButtonSpec>
+    pub large: bool = false
+    pub first: bool
+    pub add: bool
+    pub title: str
+    pub help: str
+    pub placeholder: str
+    pub accept: str
+    pub cancel: str
+    pub text: str
+}
+
+pub fn feed_dialog(mode: str, channels: [str]) -> FeedDialog {
+    let first = mode == "first"
+    let add = mode == "add"
+    let text = ""
+    if !first && !add {
+        for name in channels {
+            if !text.is_empty() { text.push(", ") }
+            text.push(name)
+        }
+    }
+    let options: Vec<ButtonSpec> = []
+    if first {
+        for name in browser(false).channels {
+            let i = options.len()
+            options.push(ButtonSpec { kind: "checkbox", action: "channel", title: name.clone(), frame: [(i%2)*200,30*(i/2),195,26], selected: true })
+        }
+    }
+    FeedDialog {
+        mode: mode.clone(), panelFrame: [0,0,398,if first { 140 } else { 30 }]
+        fieldFrame: [0,if first { 102 } else { 0 },396,27]
+        first, add, text, buttons: options
+        title: if first { "What would you like to watch?" } else if add { "Add a feed" } else { "Edit your feeds" }
+        help: if first { "Pick your Live TV feeds and add any other topics you like. You can change them later with Edit." }
+            else if add { "Enter a topic to turn it into a new channel." }
+            else { "Separate topics with commas. Clear the list to restore the presets." }
+        placeholder: if add { "e.g. Japanese street food" } else { "Other topics, separated by commas" }
+        accept: if first { "Watch My Feeds" } else if add { "Add & Watch" } else { "Save & Play" }
+        cancel: if first { "Use Defaults" } else { "Cancel" }
+    }
+}
+
+@derive(std.Json)
+pub struct FeedEdit {
+    pub mode: str
+    pub stored: Vec<str>
+    pub selected: Vec<str>
+    pub text: str
+    pub editing: bool
+}
+
+@derive(std.Json)
+pub struct FeedResult {
+    pub close: bool = true
+    pub save: bool = false
+    pub names: Vec<str> = []
+    pub slot: u64 = 0
+}
+
+pub fn finish_feeds(input: FeedEdit, accept: bool) -> FeedResult {
+    if input.mode == "topics" {
+        if !accept {
+            if input.editing { return FeedResult {} }
+            return FeedResult { save: true, names: topic_panel([],false).defaults }
+        }
+        let selection = feeds(input.selected,input.text,false)
+        if !selection.valid { return FeedResult { close: false } }
+        return FeedResult { save: true, names: selection.names }
+    }
+    if !accept {
+        if input.mode == "first" { return FeedResult { save: true, names: browser(false).channels } }
+        return FeedResult {}
+    }
+    let adding = input.mode == "add"
+    let base = if adding { input.stored.clone() } else { input.selected.clone() }
+    let names = feeds(base,input.text,true).names
+    if adding && names.len() == base.len() { return FeedResult {} }
+    FeedResult { save: true, names, slot: if adding { base.len() } else { 0 } }
+}

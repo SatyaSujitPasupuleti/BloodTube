@@ -1,0 +1,185 @@
+namespace tubecore
+
+test "JSON3 captions preserve fragments, ordering and default duration" {
+    let data = "{\"events\":[{\"tStartMs\":2000,\"segs\":[{\"utf8\":\"  hello \"},{\"utf8\":\"世界 \"}]},{\"segs\":[]},{\"tStartMs\":0,\"dDurationMs\":500,\"segs\":[{\"utf8\":\"first\"}]}]}"
+    let list = captions(std.bytes.of_str(data))
+    assert list.len() == 2
+    assert list[0].end == 0.5 && list[0].text == "first"
+    assert list[1].end == 5.0 && list[1].text == "hello 世界"
+    assert captions(std.bytes.of_str("broken")).len() == 0
+}
+
+test "caption menus separate manual and generated tracks with fallback names" {
+    let input = std.bytes.of_str("{\"automatic_captions-keys\":[\"es\"],\"automatic_captions\":{\"es\":[{\"ext\":\"vtt\"},{\"ext\":\"json3\",\"url\":\"https://www.youtube.com/example\"}]}}")
+    let tracks = caption_tracks(input)
+    assert tracks.len() == 1 && tracks[0].title == "es"
+    assert tracks[0].automatic && tracks[0].key == "automatic_captions/es"
+}
+
+test "caption layout bounds the font and keeps shaped text clear of controls" {
+    let view: [f64;7] = [0.0;7]
+    caption_layout(320.0,180.0,155.0,420.0,41.2,mut view)
+    assert view[1] == 8.0 && view[2] == view[5] && view[4] == 17.0
+    caption_layout(3840.0,2160.0,24.0,300.3,63.2,mut view)
+    assert view[0] == 1768.0 && view[1] == 2072.0 && view[4] == 34.0 && view[6] == 145.0
+}
+
+test "subtitles restore only available tracks and group automatic captions" {
+    let selection = SubtitleSelection { choices: [], preferred: "automatic_captions/en" }
+    let empty = subtitle_menu(selection)
+    assert !empty.enabled && empty.selected == "" && empty.items[0].title == "Off"
+    selection.choices.push(SubtitleOption { key: "subtitles/en", title: "English" })
+    assert subtitle_menu(selection).group == "" && subtitle_menu(selection).selected == ""
+    selection.choices.push(SubtitleOption { key: "automatic_captions/en", title: "English", automatic: true })
+    let menu = subtitle_menu(selection)
+    assert menu.enabled && menu.selected == selection.preferred && menu.items.len() == 3
+    assert menu.group == "Automatic captions"
+}
+
+test "cancelled captions and stale error timers cannot replace a later selection" {
+    assert caption_result(2,1,7,false) is .Ignore
+    assert caption_result(2,2,7,false) is .Install
+    assert caption_result(2,2,0,false) is .Unavailable
+    assert caption_result(3,3,0,true) is .Clear
+    assert caption_result(4,3,0,true) is .Ignore
+}
+
+test "switching renderers or tracks refreshes the cue and disabling clears both PiP paths" {
+    let times = [1.0f64,3.0,4.0,5.0]
+    let start = caption_frame(CaptionState {},times,1.2,1,false,false,false)
+    assert start.redraw && start.state.index == 1 && start.delivery is .None
+    let pip = caption_frame(start.state,times,1.3,1,true,false,false)
+    assert !pip.redraw && pip.delivery is .Rasterize
+    let still = caption_frame(pip.state,times,1.4,1,true,false,true)
+    assert still.redraw && still.delivery is .None
+    let track = caption_frame(still.state,times,1.5,2,true,false,false)
+    assert track.redraw && track.delivery is .Rasterize
+    let off = caption_frame(track.state,[],0.0,3,true,false,false)
+    assert off.delivery is .Clear && !off.redraw
+    assert caption_frame(off.state,[],0.0,3,true,false,false).delivery is .None
+    let panel = caption_frame(track.state,times,1.6,2,true,true,false)
+    assert panel.delivery is .Panel
+    let blank = caption_frame(panel.state,[],0.0,3,true,true,false)
+    assert blank.delivery is .Panel && blank.state.index == 0
+    assert caption_frame(track.state,times,3.0,2,true,false,false).delivery is .Clear
+}
+
+test "adaptive and 4K caption images scale with the video and stay inside the destination" {
+    let box: [i64; 4] = [0; 4]
+    assert caption_raster(1920,1080,540,90,mut box)
+    assert box[0] == 480 && box[1] == 823 && box[2] == 960 && box[3] == 160
+    assert caption_raster(3840,2160,540,90,mut box)
+    assert box[0] == 960 && box[1] == 1646 && box[2] == 1920 && box[3] == 320
+    assert !caption_raster(1080,480,1081,90,mut box)
+    assert !caption_raster(0,480,80,90,mut box)
+}
+
+test "caption metadata enumerates the real language keys and preserves fallback order" {
+    let raw = "{\"subtitles\":{\"en\":[{\"ext\":\"json3\",\"url\":\"https://invalid.example/one\"},{\"ext\":\"json3\",\"url\":\"https://youtube.com/two\"}],\"fr\":null},\"automatic_captions\":{\"de\":[{\"ext\":\"json3\",\"url\":\"https://youtube.com/three\"}]}}"
+    let tracks = caption_tracks(std.bytes.of_str(raw))
+    assert tracks.len() == 3 && tracks[0].key == tracks[1].key
+    assert tracks[1].url == "https://youtube.com/two" && tracks[2].automatic
+    assert tracks[2].key == "automatic_captions/de"
+}
+
+test "switching videos suppresses stale responses and keeps unavailable preferences" {
+    let choice = track_step(TrackEvent { event: "choose", key: "en", available: true })
+    assert choice.action == "fetch" && choice.preference == "save"
+    let restore = track_step(TrackEvent { state: choice.state, event: "restore", key: "en" })
+    assert restore.preference.is_empty() && restore.action == "off"
+    let late = track_step(TrackEvent { state: restore.state, event: "response", token: 1, count: 2 })
+    assert late.action == "ignore"
+    let off = track_step(TrackEvent { state: late.state, event: "choose" })
+    assert off.action == "off" && off.preference == "remove"
+}
+
+test "failed caption requests clear only their own warning" {
+    let first = track_step(TrackEvent { event: "restore", key: "en", available: true })
+    let fail = track_step(TrackEvent { state: first.state, event: "response", token: 1 })
+    assert fail.action == "warn" && fail.seconds == 3 && fail.state.warning && fail.state.key.is_empty()
+    let cleared = track_step(TrackEvent { state: fail.state.clone(), event: "timeout", token: 2 })
+    assert cleared.action == "clear" && !cleared.state.warning
+    let next = track_step(TrackEvent { state: fail.state, event: "choose", key: "es", available: true })
+    let late = track_step(TrackEvent { state: next.state, event: "timeout", token: 2 })
+    assert late.action == "ignore" && late.state.pending
+    let result = track_step(TrackEvent { state: late.state, event: "response", token: 3, count: 4 })
+    assert result.action == "install" && !result.state.pending
+    assert track_step(TrackEvent { state: result.state, event: "response", token: 3 }).action == "ignore"
+}
+
+test "caption menu uses extractor order for duplicate handles and follows the current selection" {
+    let selection = SubtitleSelection { preferred: "en", choices: [
+        SubtitleOption { key: "en", title: "A fallback", handle: 3 },
+        SubtitleOption { key: "fr", title: "French", handle: 2, automatic: true },
+        SubtitleOption { key: "en", title: "Original", handle: 1 }
+    ] }
+    let menu = subtitle_menu(selection)
+    assert menu.items.len() == 3 && menu.items[2].handle == 1
+    assert !menu.items[0].checked && !menu.items[1].checked && menu.items[2].checked
+    selection.preferred = "missing"
+    let off = subtitle_menu(selection)
+    assert off.items[0].checked && !off.items[2].checked
+    let request = track_step(TrackEvent { event: "choose", key: "en", available: true })
+    assert request.active
+    let failed = track_step(TrackEvent { event: "response", token: 1, state: request.state })
+    assert !failed.active && failed.state.warning
+}
+
+test "caption commands release finished tasks and cancel superseded downloads only" {
+    let first = track_step(TrackEvent { event: "restore", key: "en", available: true })
+    assert command_order(first.commands) == "button,clear,fetch"
+    let next = track_step(TrackEvent { state: first.state, event: "choose", key: "de", available: true })
+    assert command_order(next.commands) == "save,button,cancel,clear,fetch"
+    let late = track_step(TrackEvent { state: next.state.clone(), event: "response", token: 1, count: 4 })
+    assert late.commands.is_empty()
+    let installed = track_step(TrackEvent { state: next.state, event: "response", token: 2, count: 2 })
+    assert command_order(installed.commands) == "button,release,clear,install"
+    let disabled = track_step(TrackEvent { state: installed.state, event: "choose" })
+    assert command_order(disabled.commands) == "remove,button,clear"
+}
+
+test "returning to picture during the same cue regenerates the detached raster" {
+    let times: [f64;2] = [1.0,3.0]
+    assert caption_clock(0,false,true) is .Idle && caption_clock(1,false,false) is .Clear
+    assert caption_clock(0,true,true) is .Direct && caption_clock(0,true,false) is .Native
+    let first = caption_frame(CaptionState {},times,1.1,4,true,false,false)
+    let inline = detach_caption(first.state)
+    assert inline.index == 1 && inline.generation == 4 && inline.target is .Inline
+    let reopened = caption_frame(inline,times,1.2,4,true,false,false)
+    assert !reopened.redraw && reopened.delivery is .Rasterize
+}
+
+test "caption bindings survive a rejected URL and localized sorting without exposing addresses" {
+    let raw = r#"{"subtitles":{"en":[{"ext":"json3","url":"https://bad.example/one"},{"ext":"json3","url":"https://www.youtube.com/two"},{"ext":"json3","url":"https://www.youtube.com/three"}]},"automatic_captions":{"en":[{"ext":"json3","url":"https://www.youtube.com/auto"}]}}"#
+    let rows = caption_candidates(std.bytes.of_str(raw))
+    assert rows.len() == 4 && rows[1].option.handle == 2
+    let plan = subtitle_menu(SubtitleSelection { preferred: "subtitles/en", choices: [
+        rows[3].option.clone(), rows[2].option.clone(), rows[1].option.clone(),
+        SubtitleOption { key: "", title: "Off" }
+    ] })
+    assert plan.tracks.len() == 2 && !plan.tracks.contains("")
+    assert (plan.tracks.get("subtitles/en") ?? 0) == 2
+    assert (plan.tracks.get("automatic_captions/en") ?? 0) == 4
+    assert plan.items.len() == 3 && plan.items[2].checked
+    assert !std.json.encode(plan).contains("https://")
+}
+
+test "PiP and embedded captions share typography without changing geometry-only callers" {
+    let view = [0.0f64;17]
+    let pip = [0.0f64;17]
+    let geometry = [0.0f64;13]
+    caption_paint(false,800.0,600.0,70.0,100.5,42.1,mut view)
+    caption_paint(false,800.0,600.0,70.0,100.5,42.1,mut geometry)
+    caption_paint(true,0.0,0.0,0.0,100.5,42.1,mut pip)
+    let i = 0u64
+    while i < 13 {
+        assert geometry[i] == view[i]
+        i += 1
+    }
+    assert view[13] == 2.0 && view[14] == -1.0 && view[15] == -2.0 && view[16] == 1.0
+    while i < 17 {
+        assert pip[i] == view[i]
+        i += 1
+    }
+    assert view[12] == 0.79 && pip[12] == 0.8
+}

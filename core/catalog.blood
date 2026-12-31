@@ -1,0 +1,327 @@
+namespace tubecore
+
+pub fn channel_id(id: [u8]) -> bool {
+    id.len() == 24 && id[0] == 85 && id[1] == 67 && youtube_token(id)
+}
+
+fn pair(n: i64) -> str {
+    if n < 10 { "0$n" } else { "$n" }
+}
+
+pub fn video_duration(seconds: i64, status: str) -> str {
+    duration(seconds,status == "is_live")
+}
+
+pub fn duration(t: i64, live: bool) -> str {
+    if t <= 0 { return if live { "LIVE" } else { "" } }
+    let seconds = pair(t%60)
+    if t >= 3600 { "${t/3600}:${pair(t/60%60)}:$seconds" } else { "${t/60}:$seconds" }
+}
+
+pub fn comment_args(id: str) -> Vec<str> {
+    if !video_id(std.bytes.of_str(id)) { return [] }
+    ["--ignore-config","--socket-timeout","10","--extractor-retries","1",
+     "--no-playlist","--write-comments","--extractor-args",
+     "youtube:comment_sort=top;max_comments=20,20,0,0","-j","--",
+     resource_url(id,.Watch)]
+}
+
+pub fn field(v: std.json.Value, name: str) -> str {
+    let value = v.get_view(name) ?? return ""
+    value.as_str() ?? ""
+}
+
+// Missing or mismatched responses must remain distinguishable from an empty list.
+pub fn comments(input: [u8], id: str) -> str {
+    if !video_id(std.bytes.of_str(id)) { return "" }
+    let root = std.json.Value.parse_bytes(input) ?? return ""
+    if field(root,"id") != id { return "" }
+    let rows = root.get_view("comments") ?? return ""
+    if !rows.is_array() { return "" }
+    let result = "["
+    let count: u64 = 0
+    let i: u64 = 0
+    while i < rows.len() && count < 20 {
+        i += 1
+        let row = rows.at_view(i-1) ?? continue
+        if field(row,"text").trim().is_empty() { continue }
+        if row.get_view("parent") is .Some(parent) {
+            if (parent.as_str() ?? "") != "root" { continue }
+        }
+        if count > 0 { result.push(",") }
+        result.push(row.encode())
+        count += 1
+    }
+    result.push("]")
+    result
+}
+
+// Return source indices for the most recent eligible upload followed by the
+// most popular remaining upload. Preserve the first result on view-count ties.
+pub fn program_indices(uploads: std.json.Value, id: str, channel: str) -> Vec<u64> {
+    let indices: Vec<u64> = []
+    let seen = Set.new<str>()
+    let _ = seen.insert(id.clone())
+    let highest: i64 = -1
+    let i: u64 = 0
+    while i < uploads.len() {
+        i += 1
+        let row = uploads.at_view(i-1) ?? continue
+        let key = field(row,"id")
+        let source = field(row,"channel_id")
+        if !source.is_empty() && source != channel { continue }
+        if !video_id(std.bytes.of_str(key)) || !seen.insert(key) { continue }
+        if indices.is_empty() { indices.push(i-1); continue }
+        let number = row.get_view("view_count") ?? continue
+        let views = number.as_i64() ?? continue
+        if indices.len() == 1 { indices.push(i-1); highest = views }
+        else if views > highest { indices[1] = i-1; highest = views }
+    }
+    indices
+}
+
+// bdlp may return a mix of archived clips, premieres and live streams.
+pub fn recorded(input: [u8]) -> Vec<u64> {
+    let rows = std.json.Value.parse_bytes(input) ?? return []
+    recorded_rows(rows)
+}
+
+priv fn recorded_rows(rows: std.json.Value) -> Vec<u64> {
+    let result: Vec<u64> = []
+    let seen = Set.new<str>()
+    let i: u64 = 0
+    while i < rows.len() {
+        i += 1
+        let row = rows.at_view(i-1) ?? continue
+        let status = field(row,"live_status")
+        if status == "is_live" || status == "is_upcoming" { continue }
+        if positive_flag(row,"is_live") { continue }
+        let id = field(row,"id")
+        if video_id(std.bytes.of_str(id)) && seen.insert(id) { result.push(i-1) }
+    }
+    result
+}
+
+priv fn number_field(row: std.json.Value, key: str) -> f64 {
+    let value = row.get_view(key) ?? return 0.0
+    let n = value.as_f64() ?? (std.num.parse_f64(value.as_str() ?? "") ?? 0.0)
+    if n >= -1000000000.0 && n <= 1000000000.0 { n } else { 0.0 }
+}
+
+priv fn positive_flag(row: std.json.Value, key: str) -> bool {
+    let value = row.get_view(key) ?? return false
+    (value.as_bool() ?? false) || (value.as_i64() ?? 0) == 1
+}
+
+// Keep a slot even for malformed rows so the selected video keeps its own headers.
+pub fn formats(input: [u8]) -> Vec<Format> {
+    let rows = std.json.Value.parse_bytes(input) ?? return []
+    format_rows(rows)
+}
+
+priv fn format_rows(rows: std.json.Value) -> Vec<Format> {
+    if !rows.is_array() { return [] }
+    let result: Vec<Format> = []
+    let i: u64 = 0
+    while i < rows.len() {
+        let row = rows.at_view(i) ?? break
+        i += 1
+        result.push(format_row(row,number_field(row,"url").to_u64(),number_field(row,"manifest_url").to_u64()))
+    }
+    result
+}
+
+priv fn format_row(row: std.json.Value, url: u64, manifest: u64) -> Format {
+    Format {
+        url, manifest
+        height: number_field(row,"height").to_i64()
+        rate: number_field(row,"tbr")
+        audio: field(row,"acodec")
+        video: field(row,"vcodec")
+        ext: field(row,"ext")
+        code: field(row,"format_id")
+        language: field(row,"language")
+        preference: number_field(row,"language_preference").to_i64()
+        direct: field(row,"protocol") == "https" && !positive_flag(row,"has_drm")
+    }
+}
+
+pub enum Resource { Watch, Uploads, Thumbnail, Preview }
+
+pub fn resource_url(id: str, kind: Resource) -> str {
+    if kind is .Uploads {
+        if !channel_id(std.bytes.of_str(id)) { return "" }
+        return "https://www.youtube.com/channel/$id/videos"
+    }
+    if !video_id(std.bytes.of_str(id)) { return "" }
+    match kind {
+        .Watch => "https://www.youtube.com/watch?v=$id"
+        .Thumbnail => "https://i.ytimg.com/vi/$id/mqdefault.jpg"
+        .Preview => "https://i.ytimg.com/vi/$id/hqdefault.jpg"
+        .Uploads => ""
+    }
+}
+
+@derive(std.Json)
+pub struct ExtractRequest {
+    pub expected: str = ""
+    pub args: Vec<str> = []
+    pub seconds: u64 = 0
+    pub failure: str = ""
+    pub unavailable: str = ""
+}
+
+pub fn media_request(input: str, flat: bool) -> ExtractRequest {
+    let args: Vec<str> = if input == "" { [] } else { extractor_args(input,flat) }
+    let failure = if args.is_empty() { "Missing video or search request." }
+        else if flat { "No results. Check your connection or try another search." }
+        else { "This video is unavailable through bdlp." }
+    let unavailable = if args.is_empty() { failure.clone() } else { "Missing bdlp helper" }
+    ExtractRequest { args, seconds: 45, failure, unavailable }
+}
+
+pub fn watch_request(id: str) -> ExtractRequest {
+    let request = media_request(resource_url(id,.Watch),false)
+    request.expected = id.clone()
+    request
+}
+
+pub fn comment_request(id: str) -> ExtractRequest {
+    ExtractRequest {
+        args: comment_args(id), seconds: 30,
+        unavailable: "Couldn’t start the comment reader. Try opening this video again.",
+        failure: "Comments couldn’t be loaded. They may be turned off, or the connection may have failed."
+    }
+}
+
+// Indices refer to the original native handles. Request randomness only
+// after filtering, including one spare draw when a repeat is possible.
+pub struct RotationPlan {
+    pub indices: Vec<u64> = []
+    pub bounds: Vec<u64> = []
+    pub previous: u64 = 0
+}
+
+pub fn prepare_rotation(input: [u8]) -> RotationPlan {
+    let root = std.json.Value.parse_bytes(input) ?? return RotationPlan {}
+    let rows = root.get_view("items") ?? return RotationPlan {}
+    let indices = recorded_rows(rows)
+    let last = field(root,"last")
+    let previous = indices.len()
+    if !last.is_empty() {
+        let position: u64 = 0
+        for index in indices {
+            let row = rows.at_view(index) ?? return RotationPlan {}
+            if field(row,"id") == last { previous = position; break }
+            position += 1
+        }
+    }
+    rotation_draws(move indices,previous)
+}
+
+// Cached decks contain only unique recorded handles from prepare_rotation.
+// Return positions in the current deck, not the original extractor response.
+@derive(std.Json)
+pub struct CachedDeck {
+    pub seed: u64 = 1
+    pub ids: Vec<str>
+    pub last: str
+}
+
+pub fn cached_rotation(deck: CachedDeck) -> RotationPlan {
+    let indices: Vec<u64> = []
+    let previous = deck.ids.len()
+    for id in deck.ids {
+        if id == deck.last { previous = indices.len() }
+        indices.push(indices.len())
+    }
+    rotation_draws(move indices,previous)
+}
+
+priv fn rotation_draws(move indices: Vec<u64>, previous: u64) -> RotationPlan {
+    let count = indices.len()
+    let plan = RotationPlan { previous, indices }
+    if count < 2 { return plan }
+    while plan.bounds.len() < count { plan.bounds.push(plan.bounds.len()+1) }
+    if plan.previous < count { plan.bounds.push(count-1) }
+    plan
+}
+
+// Keep the random stream in the request so a host retry with a larger
+// response buffer produces exactly the same permutation. Discard the
+// incomplete final bucket rather than favoring low indexes.
+pub fn shuffle_rotation(mut seed: u64, move plan: RotationPlan) -> Vec<u64> {
+    let draws: Vec<u64> = []
+    let range: u64 = 2147483646
+    if seed == 0 || seed > range { seed = seed % range + 1 }
+    for bound in plan.bounds {
+        if bound == 0 || bound > range { return [] }
+        let limit = range - range % bound
+        loop {
+            seed = (seed * 48271) % 2147483647
+            if seed <= limit {
+                draws.push((seed-1) % bound)
+                break
+            }
+        }
+    }
+    finish_rotation(move plan,move draws)
+}
+
+pub fn finish_rotation(move plan: RotationPlan, move draws: Vec<u64>) -> Vec<u64> {
+    if draws.len() != plan.bounds.len() { return [] }
+    let count = plan.indices.len()
+    if count < 2 { return plan.indices }
+    let spare = if plan.previous < count { draws[count] } else { 0 }
+    let order: Vec<u64> = []
+    while order.len() < count { order.push(draws[order.len()]) }
+    rotation(mut order,plan.previous,spare)
+    let result: Vec<u64> = []
+    for index in order { result.push(plan.indices[index]) }
+    result
+}
+
+// Replay a recorded sequence of interleaved shuffle and spare draws.
+pub fn station_rotation(input: [u8]) -> Vec<u64> {
+    let plan = prepare_rotation(input)
+    if plan.bounds.is_empty() { return plan.indices }
+    let root = std.json.Value.parse_bytes(input) ?? return []
+    let draws = root.get_view("draws") ?? return []
+    let samples: Vec<u64> = []
+    while samples.len() < plan.bounds.len() {
+        let i = samples.len()
+        let slot = if i == plan.indices.len() { 2*i-1 } else { 2*i }
+        let draw = draws.at_view(slot) ?? return []
+        samples.push(draw.as_u64() ?? return [])
+    }
+    finish_rotation(move plan,move samples)
+}
+
+// Encode only listed scalar properties, preserving numeric precision.
+fn scalar_fields(item: std.json.Value, keys: [str]) -> str {
+    let text = ""
+    for name in keys {
+        let value = item.get_view(name) ?? continue
+        let encoded = value.encode()
+        if encoded == "null" || encoded.starts_with("[") || encoded.starts_with("{") { continue }
+        if !text.is_empty() { text.push(",") }
+        text.push(std.json.encode(name))
+        text.push(":")
+        text.push(encoded)
+    }
+    text
+}
+
+// A portable player owns the rows outright. Apply the same recorded-only
+// filter used by the native handle adapter before projecting the metadata.
+pub fn station_videos(input: [u8]) -> Vec<RowSource> {
+    let rows = std.json.Value.parse_bytes(input) ?? return []
+    let videos: Vec<RowSource> = []
+    for index in recorded_rows(rows) {
+        let row = rows.at_view(index) ?? continue
+        let video = display_row(row)
+        if video.title.is_empty() { video.title = "Untitled" }
+        videos.push(move video)
+    }
+    videos
+}
