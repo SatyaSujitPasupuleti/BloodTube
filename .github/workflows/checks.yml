@@ -1,6 +1,7 @@
 name: BloodTube checks
 on:
   push:
+    branches: ["**"]
     # Source-only release pending review of bundled dependency licenses.
     tags-ignore: ['v0.1.0']
   pull_request:
