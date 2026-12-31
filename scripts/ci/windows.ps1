@@ -32,3 +32,4 @@ if ($LASTEXITCODE) { throw 'Import library creation failed' }
 # Run each native test in isolation to get per-test process failures.
 'BLOOD_TEST_COHORT=0' >> $env:GITHUB_ENV
 'BLOOD_TEST_PROFILE=1' >> $env:GITHUB_ENV
+"BT_MPV_DLL=$($dll.FullName)" >> $env:GITHUB_ENV

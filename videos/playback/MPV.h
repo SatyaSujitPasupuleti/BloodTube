@@ -15,7 +15,9 @@ static BOOL availableMPV(void){
     static dispatch_once_t once;
     static BOOL ok;
     dispatch_once(&once,^{
-        void *lib=dlopen("/opt/homebrew/opt/mpv/lib/libmpv.2.dylib",RTLD_NOW|RTLD_LOCAL);
+        NSString *path=[NSBundle.mainBundle.privateFrameworksPath stringByAppendingPathComponent:@"libmpv.2.dylib"];
+        if(![NSFileManager.defaultManager fileExistsAtPath:path])path=@"/opt/homebrew/opt/mpv/lib/libmpv.2.dylib";
+        void *lib=dlopen(path.fileSystemRepresentation,RTLD_NOW|RTLD_LOCAL);
         if(!lib)return;
 #define BT_BIND(n) bt_##n=dlsym(lib,"mpv_" #n); if(!bt_##n)return;
         BT_MPV_API(BT_BIND)

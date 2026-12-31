@@ -1,5 +1,6 @@
 """Build the native Blood desktop target separately from the AppKit workspace."""
 import argparse
+from bundle import bundle_mac, portable
 import os
 import plistlib
 import sys
@@ -10,6 +11,7 @@ import tempfile
 
 root = Path(__file__).resolve().parents[1]
 parser = argparse.ArgumentParser(description=__doc__)
+parser.add_argument("--package", action="store_true", help="bundle the portable runtime for distribution")
 parser.add_argument("--live", action="store_true", help="also decode a public benchmark with null outputs")
 parser.add_argument("--cross-check", action="store_true", help="also emit Windows and Linux compiler IR")
 parser.add_argument("--portable", action="store_true", help="use the standalone Blood UI window on macOS")
@@ -107,6 +109,8 @@ with tempfile.TemporaryDirectory() as tmp:
         subprocess.run([compiler, *command, "--frozen"], cwd=dest, env=env, check=True)
 
     if mac:
+        if not args.eval_player:
+            bundle_mac(bundle)
         subprocess.run(["xattr", "-cr", bundle], check=True)
         subprocess.run(["codesign", "--force", "--sign", "-", bundle], check=True)
         subprocess.run(["codesign", "--verify", "--deep", "--strict", bundle], check=True)
@@ -128,6 +132,9 @@ with tempfile.TemporaryDirectory() as tmp:
                 if previous.exists():
                     previous.rename(destination)
                 raise
+
+    if not mac and args.package:
+        portable(out)
 
     if args.cross_check:
         configure(False)
