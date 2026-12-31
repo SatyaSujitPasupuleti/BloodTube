@@ -30,17 +30,11 @@ Pick a quality up to **4K** when the video offers it. The resolution under the t
 
 ## Get BloodTube
 
-**[Browse tested builds on GitHub Actions](https://github.com/SatyaSujitPasupuleti/BloodTube/actions/workflows/checks.yml?query=branch%3Amain+status%3Asuccess)** · [Versioned releases](https://github.com/SatyaSujitPasupuleti/BloodTube/releases)
+**[Download v0.1.0 source](https://github.com/SatyaSujitPasupuleti/BloodTube/releases/tag/v0.1.0)** · [Build on Mac](#build) · [Build on Windows or Linux](desktop/README.md#portable-client)
 
-For a preview build, sign in to GitHub, open a successful run and scroll to **Artifacts**. Download the package below and unpack both the GitHub ZIP and the archive inside. Preview builds expire after seven days. Keep the extracted files together.
+This first release requires a local build. We're checking redistribution permissions for the bundled video tools before shipping ready-to-run packages.
 
-| Your computer | Artifact | Open |
-| --- | --- | --- |
-| Apple silicon Mac, macOS 15+ | `package-macos-15` | `BloodTube.app` |
-| Windows x64 with Direct3D 12 | `package-windows-2025` | `BloodTube.exe` |
-| Ubuntu 24.04 x64 or compatible Linux with Vulkan | `package-ubuntu-24.04` | `./BloodTube` in the extracted folder |
-
-The packages include the player and video extractor. No separate Blood or mpv installation is needed. macOS builds are ad-hoc signed and lack Apple notarization. Windows builds are unsigned. Your computer may warn you or block the launch.
+Supported build targets include Apple silicon Macs running macOS 15+, Windows x64 with Direct3D 12 and Ubuntu 24.04 x64 with Vulkan.
 
 **Windows and Linux** use a separate video window. Choose **Float video** to keep it on top, then **Restore window** to bring it back. Embedded playback and system Picture in Picture are Mac features. [Platform details](desktop/README.md#release-packages)
 
