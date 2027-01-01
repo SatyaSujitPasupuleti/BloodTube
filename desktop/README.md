@@ -50,6 +50,16 @@ Setup runs before the Blood UI and media libraries are available. The [AppKit la
 | Windows x64 ZIP | Windows tar extracts only the player DLL from the verified [mpv development archive](https://github.com/shinchiro/mpv-winbuild-cmake/releases/tag/20261210). | `%LOCALAPPDATA%/BloodTube/v0.4.0/` |
 | Ubuntu 24.04 amd64 DEB | APT installs [libmpv2](https://packages.ubuntu.com/noble/libmpv2) and its dependencies. First launch verifies and extracts [wgpu-native](https://github.com/gfx-rs/wgpu-native/releases/tag/v29.0.1.1). | `$XDG_DATA_HOME/bloodtube/` or `~/.local/share/bloodtube/` |
 
-The [bootstrap code](bootstrap) pins downloads and verifies cached files. The [clean install checks](../scripts/ci/verify_package.py) inspect package contents and notices, start the app, test local decoding, reopen with cached files and repair a corrupted extractor. They do not cover live streaming, physical audio output, hardware acceleration or OS warnings.
+### Portable startup troubleshooting
+
+On Windows, extract the entire ZIP and run `BloodTube.exe`. Leave `BloodTubeClient.exe` alongside it. The launcher sets the player library path for the client. If the client exits before its window opens, the launcher retries once using software rendering. If that fails, record the hexadecimal exit code from the error dialog. To test software rendering directly, open PowerShell in the extracted folder and run `$env:BLOOD_UI_FORCE_WARP="1"; .\BloodTube.exe` in a fresh session.
+
+On Ubuntu, run `bloodtube` from a terminal to see graphics driver errors. Include the distribution, the output of `echo "$XDG_SESSION_TYPE"` and whether the problem occurs during setup, topic selection or browsing in a report.
+
+Both clients initialize playback on demand so the browser can open before the first video is played.
+
+### Package verification
+
+The [bootstrap code](bootstrap) pins downloads and verifies cached files. The [clean install checks](../scripts/ci/verify_package.py) inspect package contents and notices, start the app, test local decoding, reopen with cached files and repair a corrupted extractor. Windows and Ubuntu CI also exercise Retry, select a topic and check the saved selection. They do not cover live streaming, physical audio output, hardware acceleration or OS warnings.
 
 Version tags other than the source-only v0.1.0 trigger release packaging after those checks pass. GitHub provides source for the tagged client and build scripts. Blood-source.tar.gz contains the matching compiler, runtime, standard library and UI source. The release also provides SHA256SUMS.

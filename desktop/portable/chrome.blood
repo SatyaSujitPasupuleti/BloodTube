@@ -23,3 +23,42 @@ fn key_material(topic: bool, selected: bool) -> ui.Style {
         })
     }
 }
+
+fn choice_material(active: bool, inset: f32) -> ui.Style {
+    let face = key_material(true,active)
+    face.font = ui.Font.sized(14.0,ui.FACE_SEMIBOLD)
+    face.text_align = .Some(.Center)
+    face.pad = ui.Insets { left: 8.0, right: 8.0, top: inset, bottom: inset }
+    face
+}
+
+fn paper() -> ui.Style {
+    ui.Style { bg: .Some(ui.Color.from_rgb(0xf1f4f8,1.0)), pad: ui.Insets.all(20.0) }
+}
+
+fn input_bezel() -> ui.Style {
+    ui.Style { bg: .Some(swatch(-1.0)), border: .Some(ui.Color.from_rgb(0x879aae,1.0)), border_w: 1.0,
+        color: .Some(ui.Color.from_rgb(0x162c47,1.0)), radius: 7.0, pad: ui.Insets.all(8.0) }
+}
+
+fn heading_style(size: f32) -> ui.Style {
+    ui.Style { color: .Some(ui.Color.from_rgb(0x203953,1.0)), font: ui.Font.sized(size,ui.FACE_BOLD) }
+}
+
+fn draw_heading(title: str, mut v: ui.View<Msg>) {
+    let bar = v.style(ui.Style { bg: .Some(ui.Color.from_rgb(0x607e9e,1.0)), pad: ui.Insets.all(14.0),
+        gradient: .Some(ui.Gradient { from: ui.Color.from_rgb(0xb8cce1,1.0), to: ui.Color.from_rgb(0x506d91,1.0), vertical: true, rim_alpha: 0.5 }) })
+    let brand = v.style(heading_style(19.0))
+    let badge = v.style(ui.Style { bg: .Some(ui.Color.from_rgb(0xbc190b,1.0)),
+        pad: ui.Insets.all(5.0), radius: 6.0,
+        gradient: .Some(ui.Gradient { from: ui.Color.from_rgb(0xff5540,1.0), to: ui.Color.from_rgb(0xa50804,1.0), vertical: true, rim_alpha: 0.5 }) })
+    let white = v.style(ui.Style { color: .Some(swatch(-1.0)), font: ui.Font.sized(17.0,ui.FACE_SEMIBOLD) })
+    v.row("header",ui.Box { style: bar, align: .Center, gap: 2.0 }) { mut v =>
+        v.text("blood","Blood",brand)
+        v.row("badge",ui.Box { w: .Hug, style: badge }) { mut v =>
+            v.text("tube","Tube",white)
+        }
+        v.spacer("stretch",.Fill,.Fixed(1.0))
+        v.text("title",title,white)
+    }
+}

@@ -153,7 +153,7 @@ fn toggle_feed(mut tv: Receiver, name: str) {
 fn draw_feed(tv: Receiver, dialog: tubecore.FeedDialog, mut v: ui.View<Msg>) {
     let active = v.style(key_material(true,true))
     let idle = v.style(key_material(true,false))
-    let base = v.style(ui.Style { bg: .Some(ui.Theme.dark().bg), pad: ui.Insets.all(20.0) })
+    let base = v.style(paper())
     v.col("tv-feeds",ui.Box { style: base, gap: 12.0, h: .Fill }) { mut v =>
         v.text("title",dialog.title,ui.StyleId.none())
         v.text("help",dialog.help,ui.StyleId.none())

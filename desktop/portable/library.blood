@@ -142,14 +142,19 @@ fn persist_collections(mut s: State, favorites: str, history: str, channels: str
 }
 
 fn draw_video(s: State, video: Video, i: u64, mut v: ui.View<Msg>) {
-    v.col("video$i",ui.Box { gap: 4.0 }) { mut v =>
+    let row = v.style(ui.Style { bg: .Some(ui.Color.from_rgb(0xffffff,1.0)), border: .Some(ui.Color.from_rgb(0xc4d0df,1.0)),
+        border_w: 1.0, radius: 7.0, pad: ui.Insets.all(10.0) })
+    let play = v.style(key_material(false,false))
+    let title = v.style(heading_style(14.0))
+    let link = v.style(ui.Style { color: .Some(ui.Color.from_rgb(0x1662aa,1.0)) })
+    v.col("video$i",ui.Box { gap: 4.0, style: row }) { mut v =>
         if !(s.collection is .Channels) {
             v.row("video-actions",ui.Box { gap: 8.0 }) { mut v =>
-                v.button("play","Play",.Play(i))
+                v.button_styled("play","Play",play,.Play(i))
                 if s.collection is .Favorites { v.button("remove","Remove",.Save(i)) }
                 else if contains_video(s.saved,video.id) { v.text("saved","✓ Saved",ui.StyleId.none()) }
                 else { v.button("save","Save",.Save(i)) }
-                v.text("title",video.title,ui.StyleId.none())
+                v.text_box("title",video.title,.Fill,.Hug,title)
             }
         }
         v.row("creator",ui.Box { gap: 8.0 }) { mut v =>
@@ -158,7 +163,7 @@ fn draw_video(s: State, video: Video, i: u64, mut v: ui.View<Msg>) {
                 for row in s.subscriptions {
                     if video.creator == row.creator { followed = true; break }
                 }
-                v.button("channel",if video.author.is_empty() { "View channel" } else { video.author.clone() },.Author(i))
+                v.button_styled("channel",if video.author.is_empty() { "View channel" } else { video.author.clone() },link,.Author(i))
                 v.button("follow",if followed { "Unsubscribe" } else { "Subscribe" },.Follow(i))
             } else { v.text("author",video.author,ui.StyleId.none()) }
             v.text("stats","${video.runtime}   ${video.stats}",ui.StyleId.none())

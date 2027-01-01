@@ -140,12 +140,13 @@ priv fn draw(s: State, mut v: ui.View<Msg>) {
     let standard = v.style(key_material(false,false))
     let active = v.style(key_material(true,true))
     let idle = v.style(key_material(true,false))
-    let theme = ui.Theme.dark()
-    let base = v.style(ui.Style { bg: .Some(theme.bg), pad: ui.Insets.all(20.0) })
+    let base = v.style(paper())
+    let field = v.style(input_bezel())
+    let logo = v.style(heading_style(18.0))
     v.col("main", ui.Box { h: .Fill, gap: 12.0, style: base }) { mut v =>
-        v.row("nav", ui.Box { gap: 8.0 }) { mut v =>
-            v.text("logo", "BloodTube", ui.StyleId.none())
-            v.field("query", "Search YouTube", s.query, ui.FieldSpec {}) { move text => .Edit(text) }
+        v.row("nav", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+            v.text("logo", "BloodTube", logo)
+            v.field("query", "Search YouTube", s.query, ui.FieldSpec { style: field }) { move text => .Edit(text) }
             v.button_styled("search", "Search",standard,.Search)
             v.button_styled("favorites", if s.collection is .Favorites { "Results" } else { "Favorites" },standard,.Favorites)
         }
@@ -312,9 +313,8 @@ priv fn window(queries: std.sync.Channel<str>, results: std.sync.Channel<Reply>,
                stations: std.sync.Channel<tubecore.ShelfFetch>, decks: std.sync.Channel<ShelfReply>,
                info: std.sync.Channel<InfoJob>, documents: std.sync.Channel<InfoReply>) needs { ui.WindowHost, Player, std.sys.Fs, std.sys.Env, std.sys.Clock } {
     let flight: Option<tubecore.ShelfFetch> = .None
-    let player = Player.create() ?? return
-    defer Player.destroy(player)
-    if !prepare(player, false) { return }
+    // Browsing and onboarding must not depend on a usable audio/video device.
+    let playback: Option<Handle> = .None
     let s = State {}
     let path = library_path("favorites")
     let topics = library_path("topics")
@@ -331,7 +331,13 @@ priv fn window(queries: std.sync.Channel<str>, results: std.sync.Channel<Reply>,
     defer runner.close()
     loop {
         if !runner.next(mut s, { state, mut shell =>
-            shell.window(ui.app.MAIN, "BloodTube", 960.0, 680.0)
+            shell.window_with(ui.app.MAIN, "BloodTube", ui.app.WindowSpec {
+                theme: .Light
+                kind: .Standard {
+                    initial_size: ui.app.Size.new(960.0,680.0)
+                    min: .Some(ui.app.Size.new(800.0,560.0))
+                }
+            })
             if state.details.opening || state.details.session.discussion.loading || state.busy || state.tv.state.pendingRequest >= 0 || !state.playing.is_empty() { shell.every("poll", std.time.millis(150), .Poll) }
         }, { _, state, mut view => draw(state, mut view) },
            { mut state, move msg, mut _cmds => on(mut state, move msg) }) { break }
@@ -347,7 +353,7 @@ priv fn window(queries: std.sync.Channel<str>, results: std.sync.Channel<Reply>,
             receive_station(mut s,move reply)
             runner.invalidate(ui.app.MAIN)
         }
-        if !s.playing.is_empty() && s.command is .None {
+        if !s.playing.is_empty() && s.command is .None && playback is .Some(player) {
             let old = (s.position, s.paused, s.muted, s.floating)
             refresh(player, mut s)
             let foreground = if runner.window(ui.app.MAIN) is .Some(info) { info.focused } else { false }
@@ -355,7 +361,17 @@ priv fn window(queries: std.sync.Channel<str>, results: std.sync.Channel<Reply>,
             if s.playing.is_empty() || old != (s.position, s.paused, s.muted, s.floating) { runner.invalidate(ui.app.MAIN) }
         }
         if s.command.take() is .Some(action) {
-            apply(player, mut s, move action)
+            if playback is .None {
+                if Player.create() is .Some(handle) {
+                    if prepare(handle,false) { playback = .Some(handle) }
+                    else { Player.destroy(handle) }
+                }
+            }
+            if playback is .Some(player) { apply(player, mut s, move action) }
+            else {
+                s.playing = ""
+                s.status = "Couldn’t initialize the video player. Check your audio and graphics devices, then try Play again."
+            }
             runner.invalidate(ui.app.MAIN)
         }
         if s.details.job.take() is .Some(job) { let _ = info.try_send(move job) }
@@ -382,4 +398,5 @@ priv fn window(queries: std.sync.Channel<str>, results: std.sync.Channel<Reply>,
             runner.invalidate(ui.app.MAIN)
         }
     }
+    if playback is .Some(player) { Player.destroy(player) }
 }

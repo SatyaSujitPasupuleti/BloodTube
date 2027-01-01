@@ -212,9 +212,52 @@ class Launcher : Form {
     }
 
     const string PlayerHash = "0CDEA144D82472C0FA7B74E6184D30CBEA123D2BCAD9F4F8DEC9BDED4FCCB62A";
+    // BloodTubeClient is a console-subsystem executable. Watch its actual UI
+    // window instead of treating process creation (or a console) as success.
+    static int RunClient(string root, string dir, bool software, out bool opened) {
+        var info = new ProcessStartInfo(Path.Combine(root, "BloodTubeClient.exe"));
+        info.UseShellExecute = false;
+        info.CreateNoWindow = true;
+        info.WorkingDirectory = root;
+        info.EnvironmentVariables["PATH"] = dir + ";" + Environment.GetEnvironmentVariable("PATH");
+        if (software) info.EnvironmentVariables["BLOOD_UI_FORCE_WARP"] = "1";
+        opened = false;
+        using (var app = Process.Start(info)) {
+            while (!app.WaitForExit(100)) {
+                app.Refresh();
+                if (app.MainWindowHandle == IntPtr.Zero || app.MainWindowTitle != "BloodTube") continue;
+                opened = true;
+                app.WaitForExit();
+                break;
+            }
+            return app.ExitCode;
+        }
+    }
+
+    static string Failure(int code, bool opened) {
+        string detail;
+        switch (unchecked((uint)code)) {
+            case 0xc0000135:
+            case 0xc000007b:
+            case 0xc0000139:
+                detail = "Windows could not load a required library. Extract the complete x64 ZIP and check that Windows hasn’t blocked any files.";
+                break;
+            default:
+                detail = opened ? "The client stopped unexpectedly." :
+                    "The client closed before its main window opened. Check your Direct3D 12 drivers and extract both application files together.";
+                break;
+        }
+        return detail + "\n\nClient exit code: 0x" + code.ToString("X8");
+    }
+
     [STAThread]
     static int Main() {
         try {
+            string root = AppDomain.CurrentDomain.BaseDirectory;
+            if (!File.Exists(Path.Combine(root, "BloodTubeClient.exe"))) {
+                MessageBox.Show("Extract the entire ZIP first. BloodTubeClient.exe must be beside BloodTube.exe.", "BloodTube files missing");
+                return 1;
+            }
             string dir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "BloodTube", Version);
             bool ready = false;
             try {
@@ -225,17 +268,17 @@ class Launcher : Form {
                 using (var setup = new Launcher(dir))
                     if (setup.ShowDialog() != DialogResult.OK) return 0;
             }
-            string root = AppDomain.CurrentDomain.BaseDirectory;
-            var info = new ProcessStartInfo(Path.Combine(root, "BloodTubeClient.exe"));
-            info.UseShellExecute = false;
-            info.WorkingDirectory = root;
-            info.EnvironmentVariables["PATH"] = dir + ";" + Environment.GetEnvironmentVariable("PATH");
-            using (var app = Process.Start(info)) {
-                app.WaitForExit();
-                return app.ExitCode;
+            bool opened;
+            int code = RunClient(root, dir, false, out opened);
+            if (!opened && Environment.GetEnvironmentVariable("BLOOD_UI_FORCE_WARP") != "1") {
+                // Once only. Do not reopen a window the user has closed.
+                code = RunClient(root, dir, true, out opened);
             }
+            if (opened && code == 0) return 0;
+            MessageBox.Show(Failure(code, opened), "BloodTube could not run", MessageBoxButtons.OK, MessageBoxIcon.Error);
+            return code == 0 ? 1 : code;
         } catch (Exception ex) {
-            MessageBox.Show("Check your connection to GitHub and restart BloodTube.\n" + ex.Message, "BloodTube setup failed");
+            MessageBox.Show("BloodTube couldn’t start.\n" + ex.Message, "BloodTube startup failed");
             return 1;
         }
     }

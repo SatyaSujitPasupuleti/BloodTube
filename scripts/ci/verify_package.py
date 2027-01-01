@@ -1,5 +1,6 @@
 """Exercise the downloaded release without the compiler or build workspace."""
 import ctypes as c
+import json
 import os
 from pathlib import Path
 import shutil
@@ -74,6 +75,47 @@ def retry_setup(app, blocker):
     return True
 
 
+def select_topic(app, hwnd):
+    """Exercise real controls in a disposable first-run profile at 960 x 680."""
+    if sys.platform == "win32":
+        root = Path(os.environ["LOCALAPPDATA"])
+        user = c.windll.user32
+        user.SetForegroundWindow(hwnd)
+
+        def click(x, y):
+            point = x | (y << 16)
+            for message, state in [(0x200, 0), (0x201, 1), (0x202, 0)]:
+                if not user.PostMessageW(hwnd, message, state, point):
+                    raise RuntimeError("Could not click the BloodTube window")
+                time.sleep(0.08)
+    else:
+        root = Path(os.environ["XDG_DATA_HOME"])
+        target = subprocess.check_output(["xdotool", "search", "--onlyvisible", "--all",
+                                          "--pid", str(app.pid), "--name", "^BloodTube$"],
+                                         text=True).splitlines()[0]
+
+        def click(x, y):
+            subprocess.run(["xdotool", "windowfocus", target, "mousemove", "--window", target,
+                            str(x), str(y), "click", "1"], timeout=5, check=True)
+
+    saved = root / ".bloodtube/topics.json"
+    if saved.exists():
+        raise RuntimeError("Expected a clean onboarding profile")
+    click(130, 178)  # Wild encounters
+    time.sleep(1)
+    click(860, 640)  # Show Videos
+    for _ in range(40):
+        if app.poll() is not None:
+            raise RuntimeError("BloodTube exited during onboarding")
+        if saved.is_file():
+            if json.loads(saved.read_text(encoding="utf-8")) != ["Wild encounters"]:
+                raise RuntimeError("The first topic was not saved correctly")
+            print("Onboarding accepted and saved the selected topic", flush=True)
+            return
+        time.sleep(0.25)
+    raise RuntimeError("Onboarding did not respond to topic selection and confirmation")
+
+
 def window(exe, folder, helper, offline=False, blocker=None):
     if sys.platform == "darwin":
         probe = folder / "window.swift"
@@ -91,6 +133,8 @@ exit(found ? 0 : 1)
     env = os.environ.copy()
     if offline:
         env["https_proxy"] = env["HTTPS_PROXY"] = "http://127.0.0.1:1"
+    onboarding = blocker is not None
+    hwnd = None
     app = subprocess.Popen([str(exe)], cwd=folder, env=env)
     try:
         for _ in range(220):
@@ -127,6 +171,8 @@ exit(found ? 0 : 1)
             if ready and helper.is_file() and helper.stat().st_size > 7:
                 time.sleep(3)
                 if app.poll() is None:
+                    if onboarding:
+                        select_topic(app, hwnd)
                     print("Packaged window opened", exe)
                     return
         raise RuntimeError("No visible app window")
@@ -206,7 +252,11 @@ def main():
         window(exe, folder, helper, offline=True)
         if helper.stat().st_mtime_ns != installed:
             raise RuntimeError("Valid cached helper unexpectedly replaced")
-        helper.write_bytes(b"invalid")
+        # A search started by onboarding may still hold the old executable.
+        # Replace the directory entry instead of writing into a running binary.
+        corrupt = helper.with_name("invalid-test-helper")
+        corrupt.write_bytes(b"invalid")
+        corrupt.replace(helper)
         window(exe, folder, helper)
         subprocess.run([helper, "--version"], cwd=folder, env=env, check=True, timeout=15)
 
