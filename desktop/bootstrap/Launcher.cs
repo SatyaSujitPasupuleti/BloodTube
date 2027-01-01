@@ -11,8 +11,8 @@ using System.ComponentModel;
 using System.Drawing;
 using System.Drawing.Drawing2D;
 
-[assembly: System.Reflection.AssemblyFileVersion("0.1.2.0")]
-[assembly: System.Reflection.AssemblyInformationalVersion("0.1.2")]
+[assembly: System.Reflection.AssemblyFileVersion("0.1.3.0")]
+[assembly: System.Reflection.AssemblyInformationalVersion("0.1.3")]
 
 class Launcher : Form {
     sealed class Banner : Panel {

@@ -109,7 +109,7 @@ with tempfile.TemporaryDirectory() as tmp:
             shutil.copy2(root / "desktop/bootstrap" / script, resources / script)
         info = dict(CFBundleExecutable=name, CFBundleName=name, CFBundlePackageType="APPL",
                     CFBundleIdentifier="local.bloodtube.desktop.eval" if args.eval_player else "local.bloodtube.desktop",
-                    CFBundleVersion="3", CFBundleShortVersionString="0.1.2", NSHighResolutionCapable=True, LSUIElement=args.eval_player)
+                    CFBundleVersion="4", CFBundleShortVersionString="0.1.3", NSHighResolutionCapable=True, LSUIElement=args.eval_player)
         (bundle / "Contents/Info.plist").write_bytes(plistlib.dumps(info))
     if args.visual_client:
         shutil.copyfile(root / "eval/PortableVisual.blood", dest / "entry.blood")

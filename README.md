@@ -30,7 +30,7 @@ Pick a quality up to **4K** when the video offers it. The resolution under the t
 
 ## Get BloodTube
 
-[**Download BloodTube v0.1.2**](https://github.com/SatyaSujitPasupuleti/BloodTube/releases/tag/v0.1.2) · [Build from source](#build)
+[**Download BloodTube v0.1.3**](https://github.com/SatyaSujitPasupuleti/BloodTube/releases/tag/v0.1.3) · [Build from source](#build)
 
 | Your computer | How to start |
 | --- | --- |

@@ -1,4 +1,8 @@
-**BloodTube now shows you what’s happening on first launch.** The new native setup window on Mac, Windows and Ubuntu shows download size, percentage and verification status. Choose **Retry** after a connection or installation error. BloodTube reuses verified components and skips the setup window when everything is ready.
+**Windows and Ubuntu now bring the Classic interface and video player together in one window.** Browse with thumbnails, click a title or preview to play, and switch audio or captions from the player. Windows setup also offers a retry if startup fails.
+
+Windows and Ubuntu use a floating player for picture-in-picture. macOS keeps native PiP.
+
+**Testing note** — Windows and Ubuntu runners played a local video. YouTube requested sign-in on those networks, so we couldn't verify live YouTube playback there.
 
 ### Choose your download
 
