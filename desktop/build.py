@@ -17,8 +17,11 @@ parser.add_argument("--cross-check", action="store_true", help="also emit Window
 parser.add_argument("--portable", action="store_true", help="use the standalone Blood UI window on macOS")
 parser.add_argument("--eval-player", action="store_true", help="build the isolated AppKit evaluation host")
 parser.add_argument("--output", type=Path, default=root / "out/desktop")
+parser.add_argument("--visual-client", action="store_true", help="build a separate deterministic portable UI eval executable")
 args = parser.parse_args()
-mac = sys.platform == "darwin" and not args.portable
+if args.visual_client and (args.package or args.eval_player):
+    parser.error("visual fixtures cannot be packaged")
+mac = sys.platform == "darwin" and not args.portable and not args.visual_client
 if args.eval_player and not mac:
     parser.error("The AVKit evaluation host requires macOS")
 env = os.environ.copy()
@@ -49,6 +52,8 @@ with tempfile.TemporaryDirectory() as tmp:
     for source in (root / "desktop/portable").glob("*.blood"):
         if source.name != "main.blood":
             shutil.copyfile(source, dest / source.name)
+
+    shutil.copyfile(root / "desktop/portable/frame.c", dest / "frame.c")
 
     def configure(native):
         members = '"desktop","core"'
@@ -106,7 +111,21 @@ with tempfile.TemporaryDirectory() as tmp:
                     CFBundleIdentifier="local.bloodtube.desktop.eval" if args.eval_player else "local.bloodtube.desktop",
                     CFBundleVersion="3", CFBundleShortVersionString="0.1.2", NSHighResolutionCapable=True, LSUIElement=args.eval_player)
         (bundle / "Contents/Info.plist").write_bytes(plistlib.dumps(info))
-    for command in (["check"], ["test"], ["build", "-o", str(target)]):
+    if args.visual_client:
+        shutil.copyfile(root / "eval/PortableVisual.blood", dest / "entry.blood")
+        target = out / ("Visual.exe" if os.name == "nt" else "Visual")
+        # Match the portable decoder tests. Keep this fixture entirely offline.
+        with (out / "Motion.y4m").open("wb") as frames:
+            frames.write(b"YUV4MPEG2 W160 H90 F24:1 Ip A1:1 C420jpeg\n")
+            for frame in range(240):
+                offset = frame * 3 % 128
+                pattern = bytes([42]) * offset + bytes([210]) * 32 + bytes([42]) * (128 - offset)
+                frames.write(b"FRAME\n" + pattern * 90 + bytes([180]) * 3600 + bytes([85]) * 3600)
+    commands = [["check"]]
+    if not args.visual_client:
+        commands.append(["test"])
+    commands.append(["build", "-o", str(target)])
+    for command in commands:
         subprocess.run([compiler, *command, "--frozen"], cwd=dest, env=env, check=True)
 
     if mac:

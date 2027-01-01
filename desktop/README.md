@@ -23,9 +23,9 @@ The first build fetches the dependencies pinned in [package.lock](package.lock) 
 
 ## Portable client
 
-Linux and Windows still use the [standalone Blood UI](portable/client.blood) and libmpv output window. On macOS this client is available explicitly with `python3 desktop/build.py --portable`. It does not have the Mac browser, embedded video or AVKit PiP. It uses a separate favorites file under .bloodtube in LOCALAPPDATA, XDG_DATA_HOME or HOME.
+Windows and Linux share the [Blood browser](portable/client.blood), Classic-style navigation, thumbnail rows, program guide and TV controls. The [player](portable/screen.blood) displays frames from libmpv’s software render API in the Blood window. A [small C adapter](portable/frame.c) binds the render parameters. If the renderer cannot initialize, libmpv can still supply a standalone video window. The optional portable Mac build is for development. Packaged Windows and Linux launchers supply their platform thumbnail decoders.
 
-Float video requests a borderless, always-on-top native libmpv window sized to fit 416 × 260, preserving aspect ratio across quality changes. Restore window reapplies the earlier scale, border and fullscreen state. Stacking depends on the window manager. This path does not use Windows Compact Overlay.
+Browse and PiP switch the same playback session to an always-on-top libmpv window. Full screen uses the native mpv video output. The window manager controls stacking and resizing. This is a floating window on Windows and Linux, without Windows Compact Overlay or AVKit system integration. Quality and subtitle availability depend on the source. The portable language menus offer additional direct audio and WebVTT tracks and a fallback to cycling the tracks already loaded by mpv. The Mac player has separate decoder and caption paths.
 
 Use the [native UI toolchain](https://github.com/anomalyco/blood/blob/427981f4d5a53da52eaa1f70b75170bd23c2de46/pkg/ui/README.md), libmpv and a matching platform build of bdlp on PATH. Linux requires the Blood UI Wayland or X11 and Vulkan dependencies. Windows needs the experimental Win32 and Direct3D toolchain and mpv import library and DLL. Use `python3 desktop/build.py` on Linux or `py -3 desktop/build.py` on Windows. The outputs are `out/desktop/BloodTube` and `out/desktop/BloodTube.exe` respectively.
 
@@ -50,6 +50,16 @@ Setup runs before the Blood UI and media libraries are available. The [AppKit la
 | Windows x64 ZIP | Windows tar extracts only the player DLL from the verified [mpv development archive](https://github.com/shinchiro/mpv-winbuild-cmake/releases/tag/20261210). | `%LOCALAPPDATA%/BloodTube/v0.4.0/` |
 | Ubuntu 24.04 amd64 DEB | APT installs [libmpv2](https://packages.ubuntu.com/noble/libmpv2) and its dependencies. First launch verifies and extracts [wgpu-native](https://github.com/gfx-rs/wgpu-native/releases/tag/v29.0.1.1). | `$XDG_DATA_HOME/bloodtube/` or `~/.local/share/bloodtube/` |
 
-The [bootstrap code](bootstrap) pins downloads and verifies cached files. The [clean install checks](../scripts/ci/verify_package.py) inspect package contents and notices, start the app, test local decoding, reopen with cached files and repair a corrupted extractor. They do not cover live streaming, physical audio output, hardware acceleration or OS warnings.
+### Portable startup troubleshooting
+
+On Windows, extract the entire ZIP and run `BloodTube.exe`. Leave `BloodTubeClient.exe` alongside it. The launcher sets the player library path for the client. If the client exits before its window opens, the launcher retries once using software rendering. If that fails, record the hexadecimal exit code from the error dialog. To test software rendering directly, open PowerShell in the extracted folder and run `$env:BLOOD_UI_FORCE_WARP="1"; .\BloodTube.exe` in a fresh session.
+
+On Ubuntu, run `bloodtube` from a terminal to see graphics driver errors. Include the distribution, the output of `echo "$XDG_SESSION_TYPE"` and whether the problem occurs during setup, topic selection or browsing in a report.
+
+Both clients initialize playback on demand so the browser can open before the first video is played.
+
+### Package verification
+
+The [bootstrap code](bootstrap) pins downloads and verifies cached files. The [clean install checks](../scripts/ci/verify_package.py) inspect package contents and notices, start the app, test local decoding, reopen with cached files and repair a corrupted extractor. Windows and Ubuntu CI also exercise Retry, select a topic and check the saved selection. They do not cover live streaming, physical audio output, hardware acceleration or OS warnings.
 
 Version tags other than the source-only v0.1.0 trigger release packaging after those checks pass. GitHub provides source for the tagged client and build scripts. Blood-source.tar.gz contains the matching compiler, runtime, standard library and UI source. The release also provides SHA256SUMS.

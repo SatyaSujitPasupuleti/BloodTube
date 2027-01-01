@@ -18,12 +18,20 @@ pub fn main() {
         defer std.sync.Channel.release(move info)
         let documents: std.sync.Channel<InfoReply> = std.sync.Channel.unbounded()
         defer std.sync.Channel.release(move documents)
+        let posters: std.sync.Channel<str> = std.sync.Channel.unbounded()
+        defer std.sync.Channel.release(move posters)
+        let pixels: std.sync.Channel<Pixels> = std.sync.Channel.unbounded()
+        defer std.sync.Channel.release(move pixels)
+        let helper = std.sys.Env.var("BT_POSTER_HELPER") ?? ""
         scope {
+            let artwork = fork { poster_worker(helper,posters,pixels) }
             let task = fork { shelf_worker(jobs, replies) }
             let lookup = fork { worker(queries,results) }
             let tuner = fork { shelf_worker(stations,decks) }
             let inspector = fork { info_worker(info,documents) }
-            window(queries,results,jobs,replies,stations,decks,info,documents)
+            window(queries,results,jobs,replies,stations,decks,info,documents,posters,pixels)
+            std.sync.Channel.close(posters)
+            let _ = artwork.join()
             std.sync.Channel.close(info)
             std.sync.Channel.close(stations)
             std.sync.Channel.close(queries)

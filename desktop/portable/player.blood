@@ -2,7 +2,13 @@ namespace tubedesktop
 
 @repr(transparent) struct Handle { priv raw: u64 }
 
+@repr(transparent) struct Surface { priv raw: u64 }
+
 extern service Player {
+    fn track(h: Handle, sub: i32, url: std.ffi.CStr, name: std.ffi.CStr) -> i32 = "bt_surface_track"
+    fn surface(h: Handle) -> Option<Surface> = "bt_surface_open"
+    fn render(ctx: Surface, @ptr mut pixels: [u8], size: u64, width: u64, height: u64, force: i32) -> i32 = "bt_surface_draw"
+    fn release(ctx: Surface) = "mpv_render_context_free"
     fn create() -> Option<Handle> = "mpv_create"
     fn option(h: Handle, name: std.ffi.CStr, value: std.ffi.CStr) -> i32 = "mpv_set_option_string"
     fn init(h: Handle) -> i32 = "mpv_initialize"
@@ -56,7 +62,19 @@ fn apply(h: Handle, mut s: State, move control: Control) needs { Player } {
             let height = s.height
             let resume = s.resume
             let paused = s.playing == id && s.paused
-            if s.playing != id { close_details(mut s) }
+            if s.playing != id {
+                s.languages = Languages {}
+                close_details(mut s)
+                if s.watching is .Some(item) { s.screen.current = .Some(item.clone()) }
+                s.screen.duration = 0
+                s.screen.menu = false
+            }
+            if s.screen.embedded && s.floating && s.playing != id && !s.station.active {
+                let _ = send(h,"set ontop no")
+                let _ = send(h,"set border yes")
+                let _ = send(h,"set vo libmpv")
+                s.floating = false
+            }
             s.playing = id.clone()
             s.resume = 0
             s.opening = 20
@@ -65,16 +83,31 @@ fn apply(h: Handle, mut s: State, move control: Control) needs { Player } {
             send(h, "set start $resume") && send(h, "set ytdl-format bestvideo[height<=$height]+bestaudio/best[height<=$height]") &&
                 send(h, "loadfile $url replace") && send(h, if paused { "set pause yes" } else { "set pause no" })
         }
+        .Seek(ratio) => {
+            let target = (ratio*s.screen.duration.to_f32()).to_u64()
+            send(h,"seek $target absolute")
+        }
         .Pause => match tubecore.toggle(!flag(h, c"pause"), flag(h, c"eof-reached"), true) {
             .Pause => send(h, "set pause yes")
             .Resume => send(h, "set pause no")
             .Replay => send(h, "seek 0 absolute") && send(h, "set pause no")
             .Ignore => true
         }
+        .Track(sub,track) => add_track(h,sub,track)
+        .SubOff => send(h,"set sid no")
         .Audio => send(h, "cycle audio")
         .Captions => send(h, "cycle sub")
         .Float => {
-            if s.floating {
+            if s.screen.embedded {
+                if s.floating {
+                    send(h,"set ontop no") && send(h,"set border yes") && send(h,"set vo libmpv")
+                } else {
+                    send(h,"set fullscreen no") && send(h,"set keepaspect yes") &&
+                        send(h,"set panscan 0") && send(h,"set auto-window-resize no") &&
+                        send(h,"set geometry 416x234") && send(h,"set border no") &&
+                        send(h,"set ontop yes") && send(h,"set vo gpu")
+                }
+            } else if s.floating {
                 let scale = s.inline_scale
                 send(h, "set ontop no") && send(h, "set auto-window-resize yes") &&
                     send(h, if s.inline_border { "set border yes" } else { "set border no" }) &&
@@ -97,7 +130,12 @@ fn apply(h: Handle, mut s: State, move control: Control) needs { Player } {
         .Mute => send(h, "cycle mute")
         .Back => send(h, "seek -10 relative")
         .Forward => send(h, "seek 10 relative")
-        .Fullscreen => send(h, "cycle fullscreen")
+        .Fullscreen => {
+            if s.screen.embedded && !s.floating {
+                s.screen.full = send(h,"set fullscreen yes") && send(h,"set vo gpu")
+                s.screen.full
+            } else { send(h, "cycle fullscreen") }
+        }
         .Retune => { close_details(mut s); s.playing = ""; s.opening = 0; send(h,"stop") }
         .Stop => { close_details(mut s); s.station.active = false; s.watching = .None; s.playing = ""; s.status = "Stopped"; send(h, "stop") }
     }
@@ -110,6 +148,12 @@ fn refresh(h: Handle, mut s: State) needs { Player } {
         if flag(h, c"idle-active") { return }
         s.opening = 0
     }
+    if s.screen.full && !flag(h,c"fullscreen") {
+        s.screen.full = false
+        let _ = send(h,"set vo libmpv")
+    }
+    let duration = number(h,c"duration")
+    if duration > 0.0 { s.screen.duration = duration.to_u64() }
     let t = number(h, c"time-pos")
     if t > 0.0 {
         s.position = t.to_u64()

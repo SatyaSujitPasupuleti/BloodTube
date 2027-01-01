@@ -1,0 +1,162 @@
+namespace tubedesktop
+
+struct Screen {
+    frame: ui.ImageId = ui.ImageId.none()
+    embedded: bool = false
+    full: bool = false
+    duration: u64 = 0
+    menu: bool = false
+    current: Option<Video> = .None
+}
+
+struct FrameBuffer {
+    width: u64 = 0
+    height: u64 = 0
+    pixels: Vec<u8> = []
+}
+
+// Match the image node exactly. libmpv performs the sole aspect fit and
+// composites subtitles into that viewport before the UI uploads it.
+fn screen_size(width: f32, height: f32, tv: bool) -> ui.Size {
+    let w = width - if tv { 176.0 } else { 0.0 }
+    let h = height - if tv { 126.0 } else { 174.0 }
+    ui.Size { w: if w > 1.0 { w } else { 1.0 }, h: if h > 1.0 { h } else { 1.0 } }
+}
+
+fn present_frame(ctx: Surface, mut buf: FrameBuffer, mut s: State, mut runner: ui.app.Runner<ui.app.Main,Msg>) needs { Player, ui.WindowHost } {
+    if s.floating || s.screen.full || s.playing.is_empty() { return }
+    let info = runner.window(ui.app.MAIN) ?? return
+    let view = screen_size(info.w,info.h,s.tv.state.active)
+    let scale = if info.scale > 0.0 { info.scale } else { 1.0 }
+    let w = (view.w * scale).to_u64()
+    let h = (view.h * scale).to_u64()
+    if w > 3840 { h = h*3840/w; w = 3840 }
+    if h > 2160 { w = w*2160/h; h = 2160 }
+    if w < 2 || h < 2 { return }
+    let resize = w != buf.width || h != buf.height
+    let count = w*h*4
+    if resize {
+        buf.width = w
+        buf.height = h
+        if buf.pixels.len() < count {
+            let data = Vec.with_capacity<u8>(count)
+            while data.len() < count { data.push(0) }
+            buf.pixels = move data
+        }
+    }
+    let force: i32 = if resize || s.screen.frame.is_none() { 1 } else { 0 }
+    if Player.render(ctx,mut buf.pixels,count,w,h,force) == 1 {
+        let id = s.screen.frame
+        let _ = runner.with_window(ui.app.MAIN,{ mut window =>
+            id = window.replace_image(id,buf.pixels,w,h)
+        })
+        s.screen.frame = id
+        runner.invalidate(ui.app.MAIN)
+    }
+}
+
+fn draw_screen(s: State, mut v: ui.View<Msg>) {
+    let tv = s.tv.state.active
+    let size = screen_size(v.width(),v.height(),tv)
+    let black = v.style(enamel(0x101010,0x000000,0.0))
+    let silver = v.style(enamel(0xe1e5e8,0x858d95,0.0))
+    let navy = v.style(enamel(0xb9cce2,0x4d698b,10.0))
+    let deck = v.style(enamel(0x343434,0x080808,6.0))
+    let light = v.style(lettering(0xffffff,15.0))
+    let control = enamel(0x343434,0x0a0a0a,5.0)
+    control.color = .Some(swatch(-1.0))
+    control.font = ui.Font.sized(14.0,ui.FACE_SEMIBOLD)
+    control.radius = 6.0
+    control.pressed_bg = .Some(ui.Color.from_rgb(0x3b719e,1.0))
+    let button = v.style(control)
+    let circle = enamel(0x96999d,0x393c40,0.0)
+    circle.radius = 18.0
+    circle.color = .Some(swatch(-1.0))
+    circle.text_align = .Some(.Center)
+    circle.font = ui.Font.sized(17.0,ui.FACE_BOLD)
+    let pause = v.style(circle)
+    let key = v.style(key_material(false,false))
+    let label = v.style(lettering(0x182235,15.0))
+    let action = v.style(lettering(0x1661ac,13.0))
+    let paper = v.style(enamel(0xffffff,0xe4e8ed,10.0))
+    let title = if s.screen.current is .Some(item) { item.title.clone() } else { s.status.clone() }
+    v.col("player",ui.Box { h: .Fill, style: if tv { silver } else { black } }) { mut v =>
+        if !tv {
+            v.row("top",ui.Box { h: .Fixed(52.0), style: navy, gap: 8.0, align: .Center }) { mut v =>
+                v.button_styled("browse","‹ Browse",key,.Control(.Float))
+                v.button_styled("star",if contains_video(s.saved,s.playing) { "★ Saved" } else { "☆ Favorite" },key,.FavoriteCurrent)
+                v.spacer("left",.Fill,.Fixed(1.0))
+                v.text("title","Now Playing",light)
+                v.spacer("right",.Fill,.Fixed(1.0))
+                v.button_styled("background",if s.background { "✓ Background playback" } else { "Background playback" },key,.Background)
+                v.button_styled("limit","${s.height}p ▾",key,.QualityMenu)
+            }
+        }
+        v.row("cabinet",ui.Box { h: .Fill, gap: 8.0, pad: ui.Insets.all(if tv { 12.0 } else { 0.0 }) }) { mut v =>
+            v.col("tube",ui.Box { h: .Fill, style: black }) { mut v =>
+                if !s.screen.frame.is_none() && !s.playing.is_empty() {
+                    v.image("picture",size,s.screen.frame)
+                    v.on_click(.Control(.Pause))
+                } else {
+                    v.col("tuning",ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v =>
+                        v.text("status",s.status,light)
+                    }
+                }
+                v.row("transport",ui.Box { h: .Fixed(48.0), style: deck, gap: 10.0, align: .Center }) { mut v =>
+                    if !s.station.active && s.navigation.previous { v.button_styled("previous","|‹",button,.Step(-1)) }
+                    v.button_box("pause",if s.paused { "▶" } else { "Ⅱ" },.Fixed(36.0),.Fixed(36.0),pause,.Control(.Pause))
+                    if s.station.active { v.button_styled("next","›|",button,.Next) }
+                    else if s.navigation.next { v.button_styled("following","›|",button,.Step(1)) }
+                    v.button_styled("mute",if s.muted { "Unmute" } else { "Mute" },button,.Control(.Mute))
+                    let active = v.style(enamel(0x94ddff,0x338bdb,0.0))
+                    let track = v.style(enamel(0x535353,0x989898,0.0))
+                    let ratio = if s.screen.duration > s.position { s.position.to_f32()/s.screen.duration.to_f32() } else { 0.0 }
+                    let width = v.width() - if tv { 176.0 } else { 0.0 }
+                    let previous = !s.station.active && s.navigation.previous
+                    let next = s.station.active || s.navigation.next
+                    let reserve: f32 = 420.0 + (if previous { 42.0 } else { 0.0 }) + (if next { 42.0 } else { 0.0 })
+                    let seek_width = if width > reserve { width-reserve } else { 32.0 }
+                    v.row("seek",ui.Box { w: .Fixed(seek_width), h: .Fixed(26.0), align: .Center }) { mut v =>
+                        v.rect("played",ui.Box { w: .Fixed((seek_width-10.0)*ratio), h: .Fixed(5.0), style: active })
+                        v.rect("thumb",ui.Box { w: .Fixed(10.0), h: .Fixed(12.0), style: pause })
+                        v.rect("remaining",ui.Box { h: .Fixed(5.0), style: track })
+                    }
+                    v.on_drag({ event => .Some(.Control(.Seek(event.ratio_x()))) })
+                    v.text("clock",tubecore.elapsed(s.position.to_i64(),s.screen.duration.to_i64(),s.screen.duration > 0,true),light)
+                    v.spacer("gap",.Fill,.Fixed(1.0))
+                    v.button_styled("pip","PiP",button,.Control(.Float))
+                    v.button_styled("full","Full screen",button,.Control(.Fullscreen))
+                    v.button_styled("stop","×",button,.Control(.Stop))
+                }
+            }
+            if tv { draw_receiver(s,mut v) }
+        }
+        if tv { tab_bar(s,mut v) }
+        else {
+            v.col("meta",ui.Box { h: .Fixed(74.0), style: paper, gap: 4.0 }) { mut v =>
+                if s.screen.menu { quality_choices(s,mut v) }
+                else { v.text_box("name",title,.Fill,.Fixed(20.0),label) }
+                v.row("options",ui.Box { align: .Center, gap: 10.0 }) { mut v =>
+                    v.text("resolution","${s.height}p",label)
+                    if s.screen.current is .Some(item) {
+                        v.text_box("author",item.author,.Fill,.Fixed(19.0),action)
+                        v.on_click(.CurrentChannel)
+                    }
+                    v.button_styled("audio","Audio ▾",key,.Tracks(false))
+                    v.button_styled("cc","Subtitles ▾",key,.Tracks(true))
+                    v.button_styled("info","Channel & Comments",key,.Info("open"))
+                }
+            }
+        }
+    }
+}
+
+fn quality_choices(s: State, mut v: ui.View<Msg>) {
+    let on = v.style(key_material(true,true))
+    let off = v.style(key_material(true,false))
+    v.row("qualities",ui.Box { gap: 4.0 }) { mut v =>
+        for h in [360u64,720u64,1080u64,1440u64,2160u64] {
+            v.button_styled("$h","${h}p",if s.height == h { on } else { off },.Quality(h))
+        }
+    }
+}

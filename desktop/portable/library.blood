@@ -88,7 +88,7 @@ priv fn apply_edit(mut rows: Vec<Video>, key: str, move video: Video) -> bool {
     let result: Vec<Video> = []
     if order.insert {
         if channels {
-            result.push(Video { id: video.id, author: video.author, creator: video.creator, title: "" })
+            result.push(video.clone())
         } else { result.push(move video) }
     }
     for i in order.keep { result.push(rows[i].clone()) }
@@ -142,26 +142,96 @@ fn persist_collections(mut s: State, favorites: str, history: str, channels: str
 }
 
 fn draw_video(s: State, video: Video, i: u64, mut v: ui.View<Msg>) {
-    v.col("video$i",ui.Box { gap: 4.0 }) { mut v =>
-        if !(s.collection is .Channels) {
-            v.row("video-actions",ui.Box { gap: 8.0 }) { mut v =>
-                v.button("play","Play",.Play(i))
-                if s.collection is .Favorites { v.button("remove","Remove",.Save(i)) }
-                else if contains_video(s.saved,video.id) { v.text("saved","✓ Saved",ui.StyleId.none()) }
-                else { v.button("save","Save",.Save(i)) }
-                v.text("title",video.title,ui.StyleId.none())
-            }
-        }
-        v.row("creator",ui.Box { gap: 8.0 }) { mut v =>
-            if tubecore.channel_id(std.bytes.of_str(video.creator)) {
-                let followed = false
-                for row in s.subscriptions {
-                    if video.creator == row.creator { followed = true; break }
+    let channel = s.collection is .Channels
+    let frames: [f64; 24] = [0.0; 24]
+    tubecore.tile_frames(v.width().to_f64(),0.0,video.author.len(),channel,mut frames)
+    let w = frames[22].to_f32()
+    let h = frames[23].to_f32()
+    let row = v.style(enamel(0xffffff,0xf6f6f7,0.0))
+    let line = v.style(ui.Style { bg: .Some(ui.Color.from_rgb(0xcbd0d7,1.0)) })
+    let title = v.style(lettering(0x151d2a,19.0))
+    let link = v.style(lettering(0x175ca4,14.0))
+    let gray = v.style(lettering(0x737b86,14.0))
+    v.row("video$i",ui.Box { gap: 22.0, style: row, align: .Center, h: .Fixed(131.0), pad: ui.Insets { left: 24.0, right: 26.0 } }) { mut v =>
+        if tubecore.video_id(video.id) {
+            let image = poster_image(s.posters,video.id)
+            let dark = v.style(enamel(0x414852,0x11151c,0.0))
+            let time = v.style(lettering(0xffffff,11.0))
+            v.stack("preview",ui.Box { w: .Fixed(w), h: .Fixed(h), style: dark }) { mut v =>
+                if !image.is_none() { v.image("image",ui.Size { w: w, h: h },image) }
+                v.col("overlay",ui.Box { h: .Fill, justify: .End, align: .End, pad: ui.Insets.all(4.0) }) { mut v =>
+                    if !video.runtime.is_empty() {
+                        v.row("badge",ui.Box { w: .Hug, style: dark, pad: ui.Insets.all(2.0) }) { mut v =>
+                            v.text("time",video.runtime,time)
+                        }
+                    }
                 }
-                v.button("channel",if video.author.is_empty() { "View channel" } else { video.author.clone() },.Author(i))
-                v.button("follow",if followed { "Unsubscribe" } else { "Subscribe" },.Follow(i))
-            } else { v.text("author",video.author,ui.StyleId.none()) }
-            v.text("stats","${video.runtime}   ${video.stats}",ui.StyleId.none())
+            }
+            v.on_click(.Play(i))
+            v.describe_click_label("Play ${video.title}")
         }
+        v.col("metadata",ui.Box { w: .Fill, gap: 6.0 }) { mut v =>
+            if !channel {
+                v.text_box("title",video.title,.Fill,.Hug,title)
+                v.on_click(.Play(i))
+            }
+            v.text("author",if video.author.is_empty() { "View channel" } else { video.author.clone() },if channel { title } else { link })
+            if channel || tubecore.channel_id(std.bytes.of_str(video.creator)) { v.on_click(.Author(i)) }
+            if channel { v.text("videos","View channel videos",gray) }
+            else if !video.stats.is_empty() { v.text("stats",video.stats,gray) }
+        }
+        if !channel {
+            let saved = contains_video(s.saved,video.id)
+            let star = v.style(lettering(if saved { 0xe09516 } else { 0x94a5ba },24.0))
+            v.text("star",if saved { "★" } else { "☆" },star)
+            v.on_click(.ToggleStar(i))
+            v.describe_click_label(if saved { "Remove favorite" } else { "Favorite" })
+        }
+        let arrow = choice_material(true,0.0)
+        arrow.radius = 13.0
+        arrow.font = ui.Font.sized(21.0,ui.FACE_BOLD)
+        let chevron = v.style(arrow)
+        v.button_box("play","›",.Fixed(26.0),.Fixed(26.0),chevron,.Play(i))
     }
+    v.rect("rule$i",ui.Box { h: .Fixed(1.0), style: line })
+}
+
+// Keep navigation independent of playback and the mutable library collections.
+// The thumbnail cache owns GPU handles, never a history entry.
+struct BrowserPage {
+    collection: Collection
+    progress: tubecore.BrowseProgress
+    guide: Guide
+    results: Vec<Video>
+    groups: Vec<Vec<Video>>
+    shelves: Vec<tubecore.ShelfView>
+    status: str
+}
+
+fn remember_page(mut s: State) {
+    if s.busy || s.home.editor is .Some(_) { return }
+    if s.pages.len() >= 12 { let _ = s.pages.remove(0) ?? return }
+    s.pages.push(BrowserPage {
+        collection: s.collection.clone(), progress: s.progress.clone(), guide: s.guide.clone(),
+        results: s.results.clone(), groups: s.home.groups.clone(), shelves: s.home.shelves.clone(), status: s.status.clone()
+    })
+}
+
+fn previous_page(mut s: State) {
+    let page = s.pages.pop() ?? {
+        if !(s.collection is .Results) { s.collection = .Results }
+        else { show_home(mut s,"launch") }
+        return
+    }
+    page.progress.token = s.progress.token+1
+    s.pending = .None
+    s.busy = false
+    s.collection = page.collection
+    s.query = page.progress.terms.clone()
+    s.progress = page.progress
+    s.guide = page.guide
+    s.results = page.results
+    s.home.groups = page.groups
+    s.home.shelves = page.shelves
+    s.status = page.status
 }

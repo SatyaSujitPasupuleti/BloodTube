@@ -7,9 +7,9 @@ Package {
         Dep { name: "ui.app", source: .Blood, allow_ffi: true }
     ]
     ffi: Ffi {
-        symbols: ["mpv_*"]
-        macos: Link { libs: ["mpv"], ld_flags: ["-L/opt/homebrew/lib"] }
-        linux: Link { libs: ["mpv"] }
-        windows: Link { libs: ["mpv"] }
+        symbols: ["mpv_*", "bt_surface_*"]
+        macos: Link { c_flags: ["-I/opt/homebrew/include"], c_sources: ["frame.c"], libs: ["mpv"], ld_flags: ["-L/opt/homebrew/lib"] }
+        linux: Link { c_sources: ["frame.c"], libs: ["mpv"] }
+        windows: Link { c_sources: ["frame.c"], libs: ["mpv"] }
     }
 }

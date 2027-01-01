@@ -54,7 +54,7 @@ def portable(out):
         dest.mkdir(parents=True)
         notices(folder / "usr/share/doc/bloodtube")
         shutil.copy2(out / "BloodTube", dest / "BloodTube")
-        for file in ("helper.sh", "download.sh", "graphics.py", "setup.py"):
+        for file in ("helper.sh", "download.sh", "graphics.py", "setup.py", "thumbnail.py"):
             shutil.copyfile(BOOT / file, dest / file)
         launcher = folder / "usr/bin/bloodtube"
         launcher.parent.mkdir()

@@ -212,9 +212,92 @@ class Launcher : Form {
     }
 
     const string PlayerHash = "0CDEA144D82472C0FA7B74E6184D30CBEA123D2BCAD9F4F8DEC9BDED4FCCB62A";
-    [STAThread]
-    static int Main() {
+    // BloodTubeClient is a console-subsystem executable. Watch its actual UI
+    // window instead of treating process creation (or a console) as success.
+    static int RunClient(string root, string dir, bool software, out bool opened) {
+        var info = new ProcessStartInfo(Path.Combine(root, "BloodTubeClient.exe"));
+        info.UseShellExecute = false;
+        info.CreateNoWindow = true;
+        info.WorkingDirectory = root;
+        info.EnvironmentVariables["BT_POSTER_HELPER"] = Application.ExecutablePath;
+        info.EnvironmentVariables["PATH"] = dir + ";" + Environment.GetEnvironmentVariable("PATH");
+        if (software) info.EnvironmentVariables["BLOOD_UI_FORCE_WARP"] = "1";
+        opened = false;
+        using (var app = Process.Start(info)) {
+            while (!app.WaitForExit(100)) {
+                app.Refresh();
+                if (app.MainWindowHandle == IntPtr.Zero || app.MainWindowTitle != "BloodTube") continue;
+                opened = true;
+                app.WaitForExit();
+                break;
+            }
+            return app.ExitCode;
+        }
+    }
+
+    static string Failure(int code, bool opened) {
+        string detail;
+        switch (unchecked((uint)code)) {
+            case 0xc0000135:
+            case 0xc000007b:
+            case 0xc0000139:
+                detail = "Windows could not load a required library. Extract the complete x64 ZIP and check that Windows hasn’t blocked any files.";
+                break;
+            default:
+                detail = opened ? "The client stopped unexpectedly." :
+                    "The client closed before its main window opened. Check your Direct3D 12 drivers and extract both application files together.";
+                break;
+        }
+        return detail + "\n\nClient exit code: 0x" + code.ToString("X8");
+    }
+
+    // The client invokes this mode off the UI thread with redirected stdout.
+    static int Poster(string id) {
+        if (!System.Text.RegularExpressions.Regex.IsMatch(id, @"\A[A-Za-z0-9_-]{11}\z")) return 1;
         try {
+            ServicePointManager.SecurityProtocol = SecurityProtocolType.Tls12;
+            var req = (HttpWebRequest)WebRequest.Create("https://i.ytimg.com/vi/" + id + "/mqdefault.jpg");
+            req.Timeout = req.ReadWriteTimeout = 5000;
+            req.AllowAutoRedirect = false;
+            using (var response = req.GetResponse())
+            using (var input = response.GetResponseStream())
+            using (var data = new MemoryStream()) {
+                byte[] chunk = new byte[8192];
+                int n;
+                while ((n = input.Read(chunk, 0, chunk.Length)) > 0) {
+                    if (data.Length + n > 524288) return 1;
+                    data.Write(chunk, 0, n);
+                }
+                data.Position = 0;
+                using (var bmp = new Bitmap(data)) {
+                    if (bmp.Width != 320 || bmp.Height != 180) return 1;
+                    var bits = bmp.LockBits(new Rectangle(0,0,320,180), System.Drawing.Imaging.ImageLockMode.ReadOnly,
+                        System.Drawing.Imaging.PixelFormat.Format32bppArgb);
+                    byte[] pixels = new byte[320*180*4];
+                    try {
+                        for (int y = 0; y < 180; y++)
+                            System.Runtime.InteropServices.Marshal.Copy(IntPtr.Add(bits.Scan0, y*bits.Stride), pixels, y*1280, 1280);
+                    } finally { bmp.UnlockBits(bits); }
+                    for (int i = 0; i < pixels.Length; i += 4) {
+                        byte b = pixels[i]; pixels[i] = pixels[i+2]; pixels[i+2] = b;
+                    }
+                    byte[] output = System.Text.Encoding.ASCII.GetBytes(Convert.ToBase64String(pixels));
+                    using (var stream = Console.OpenStandardOutput()) stream.Write(output, 0, output.Length);
+                    return 0;
+                }
+            }
+        } catch (Exception) { return 1; }
+    }
+
+    [STAThread]
+    static int Main(string[] args) {
+        if (args.Length == 2 && args[0] == "--poster") return Poster(args[1]);
+        try {
+            string root = AppDomain.CurrentDomain.BaseDirectory;
+            if (!File.Exists(Path.Combine(root, "BloodTubeClient.exe"))) {
+                MessageBox.Show("Extract the entire ZIP first. BloodTubeClient.exe must be beside BloodTube.exe.", "BloodTube files missing");
+                return 1;
+            }
             string dir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "BloodTube", Version);
             bool ready = false;
             try {
@@ -225,17 +308,17 @@ class Launcher : Form {
                 using (var setup = new Launcher(dir))
                     if (setup.ShowDialog() != DialogResult.OK) return 0;
             }
-            string root = AppDomain.CurrentDomain.BaseDirectory;
-            var info = new ProcessStartInfo(Path.Combine(root, "BloodTubeClient.exe"));
-            info.UseShellExecute = false;
-            info.WorkingDirectory = root;
-            info.EnvironmentVariables["PATH"] = dir + ";" + Environment.GetEnvironmentVariable("PATH");
-            using (var app = Process.Start(info)) {
-                app.WaitForExit();
-                return app.ExitCode;
+            bool opened;
+            int code = RunClient(root, dir, false, out opened);
+            if (!opened && Environment.GetEnvironmentVariable("BLOOD_UI_FORCE_WARP") != "1") {
+                // Once only. Do not reopen a window the user has closed.
+                code = RunClient(root, dir, true, out opened);
             }
+            if (opened && code == 0) return 0;
+            MessageBox.Show(Failure(code, opened), "BloodTube could not run", MessageBoxButtons.OK, MessageBoxIcon.Error);
+            return code == 0 ? 1 : code;
         } catch (Exception ex) {
-            MessageBox.Show("Check your connection to GitHub and restart BloodTube.\n" + ex.Message, "BloodTube setup failed");
+            MessageBox.Show("BloodTube couldn’t start.\n" + ex.Message, "BloodTube startup failed");
             return 1;
         }
     }

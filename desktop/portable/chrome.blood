@@ -23,3 +23,128 @@ fn key_material(topic: bool, selected: bool) -> ui.Style {
         })
     }
 }
+
+fn choice_material(active: bool, inset: f32) -> ui.Style {
+    let face = key_material(true,active)
+    face.font = ui.Font.sized(14.0,ui.FACE_SEMIBOLD)
+    face.text_align = .Some(.Center)
+    face.pad = ui.Insets { left: 8.0, right: 8.0, top: inset, bottom: inset }
+    face
+}
+
+fn paper() -> ui.Style {
+    ui.Style { bg: .Some(ui.Color.from_rgb(0xf1f4f8,1.0)), pad: ui.Insets.all(20.0) }
+}
+
+fn input_bezel() -> ui.Style {
+    ui.Style { bg: .Some(swatch(-1.0)), border: .Some(ui.Color.from_rgb(0x879aae,1.0)), border_w: 1.0,
+        color: .Some(ui.Color.from_rgb(0x162c47,1.0)), radius: 7.0, pad: ui.Insets.all(8.0) }
+}
+
+fn heading_style(size: f32) -> ui.Style {
+    ui.Style { color: .Some(ui.Color.from_rgb(0x203953,1.0)), font: ui.Font.sized(size,ui.FACE_BOLD) }
+}
+
+fn draw_heading(title: str, mut v: ui.View<Msg>) {
+    let bar = v.style(ui.Style { bg: .Some(ui.Color.from_rgb(0x607e9e,1.0)), pad: ui.Insets.all(14.0),
+        gradient: .Some(ui.Gradient { from: ui.Color.from_rgb(0xb8cce1,1.0), to: ui.Color.from_rgb(0x506d91,1.0), vertical: true, rim_alpha: 0.5 }) })
+    let brand = v.style(heading_style(19.0))
+    let badge = v.style(ui.Style { bg: .Some(ui.Color.from_rgb(0xbc190b,1.0)),
+        pad: ui.Insets.all(5.0), radius: 6.0,
+        gradient: .Some(ui.Gradient { from: ui.Color.from_rgb(0xff5540,1.0), to: ui.Color.from_rgb(0xa50804,1.0), vertical: true, rim_alpha: 0.5 }) })
+    let white = v.style(ui.Style { color: .Some(swatch(-1.0)), font: ui.Font.sized(17.0,ui.FACE_SEMIBOLD) })
+    v.row("header",ui.Box { style: bar, align: .Center, gap: 2.0 }) { mut v =>
+        v.text("blood","Blood",brand)
+        v.row("badge",ui.Box { w: .Hug, style: badge }) { mut v =>
+            v.text("tube","Tube",white)
+        }
+        v.spacer("stretch",.Fill,.Fixed(1.0))
+        v.text("title",title,white)
+    }
+}
+
+fn enamel(top: u32, bottom: u32, inset: f32) -> ui.Style {
+    ui.Style { bg: .Some(ui.Color.from_rgb(bottom,1.0)), pad: ui.Insets.all(inset),
+        gradient: .Some(ui.Gradient { from: ui.Color.from_rgb(top,1.0), to: ui.Color.from_rgb(bottom,1.0), vertical: true, rim_alpha: 0.35 }) }
+}
+
+fn lettering(color: u32, size: f32) -> ui.Style {
+    ui.Style { color: .Some(ui.Color.from_rgb(color,1.0)), font: ui.Font.sized(size,ui.FACE_SEMIBOLD) }
+}
+
+fn page_name(s: State) -> str {
+    if s.tv.state.active && !s.floating { return "Live TV" }
+    match s.collection {
+        .Favorites => "Favorites"
+        .History => "History"
+        .Channels => "Subscriptions"
+        .Results => match s.progress.tab {
+            0 => "Featured"
+            5 => "Guide"
+            3 => "Search Results"
+            _ => "Channel"
+        }
+    }
+}
+
+fn toolbar(s: State, mut v: ui.View<Msg>) {
+    let bar = v.style(enamel(0xb9cce2,0x4d698b,8.0))
+    let brand = v.style(heading_style(19.0))
+    let badge = enamel(0xff5742,0x9c0901,4.0)
+    badge.radius = 5.0
+    let red = v.style(badge)
+    let white = v.style(lettering(0xffffff,17.0))
+    let key = v.style(key_material(false,false))
+    let field = input_bezel()
+    field.radius = 16.0
+    let search = v.style(field)
+    v.row("nav",ui.Box { style: bar, align: .Center, gap: 7.0, h: .Fixed(60.0) }) { mut v =>
+        v.row("logo",ui.Box { w: .Hug, align: .Center, gap: 2.0 }) { mut v =>
+            v.text("blood","Blood",brand)
+            v.row("red",ui.Box { w: .Hug, style: red }) { mut v => v.text("tube","Tube",white) }
+        }
+        v.on_click(.Home("launch"))
+        if !s.pages.is_empty() || page_name(s) != "Featured" { v.button_styled("back","‹ Back",key,.Return) }
+        else { v.text("disabled","‹ Back",white) }
+        v.button_styled("topics-edit","Topics",key,.Home("edit"))
+        if s.collection is .Results && s.progress.tab == 0 && !visible_rows(s).is_empty() { v.button_styled("shuffle","Shuffle",key,.Tune) }
+        v.spacer("space",.Fill,.Fixed(1.0))
+        v.text("page",page_name(s),white)
+        v.spacer("space2",.Fill,.Fixed(1.0))
+        v.row("box",ui.Box { w: .Fixed(254.0) }) { mut v =>
+            v.field("query","Search or paste a link",s.query,ui.FieldSpec { style: search }) { move text => .Edit(text) }
+        }
+        v.button_styled("search","Search",key,.Search)
+    }
+}
+
+fn tab_bar(s: State, mut v: ui.View<Msg>) {
+    let bar = v.style(enamel(0x333333,0x020202,4.0))
+    let selected = page_name(s)
+    let shine = enamel(0x656565,0x252525,3.0)
+    shine.radius = 6.0
+    let active = v.style(shine)
+    let ink = v.style(lettering(0xbfc0c2,11.0))
+    let bright = v.style(lettering(0xffffff,11.0))
+    let blue = v.style(lettering(0x68c9ff,19.0))
+    let silver = v.style(lettering(0xc5c6c8,19.0))
+    v.row("tabs",ui.Box { style: bar, align: .Center, justify: .Center, gap: 3.0 }) { mut v =>
+        for name in ["Featured","Subscriptions","Favorites","History","Guide","Live TV"] {
+            let icon = match name { "Featured" => "▣", "Subscriptions" => "▤", "Favorites" => "★", "History" => "◷", "Guide" => "☷", _ => "◉" }
+            let chosen = name == selected
+            v.col(name,ui.Box { w: .Fill, max_w: 146.0, h: .Fixed(46.0), align: .Center, justify: .Center, style: if chosen { active } else { ui.StyleId.none() } }) { mut v =>
+                v.text("symbol",icon,if chosen { blue } else { silver })
+                v.text("label",name,if chosen { bright } else { ink })
+            }
+            v.on_click(.Tab(name.clone()))
+        }
+    }
+}
+
+fn section_title(key: str, title: str, mut v: ui.View<Msg>) {
+    let band = enamel(0xa9bac8,0x8096a7,4.0)
+    band.pad.left = 16.0
+    let face = v.style(band)
+    let ink = v.style(lettering(0xffffff,13.0))
+    v.row(key,ui.Box { style: face, align: .Center, h: .Fixed(30.0) }) { mut v => v.text("name",title,ink) }
+}

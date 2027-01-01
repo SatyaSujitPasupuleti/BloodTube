@@ -125,27 +125,40 @@ priv fn project_featured(mut s: State) {
 }
 
 fn draw_topics(home: Home, panel: tubecore.TopicPanel, mut v: ui.View<Msg>) {
-    let selected = v.style(key_material(true,true))
-    let idle = v.style(key_material(true,false))
-    let base = v.style(ui.Style { bg: .Some(ui.Theme.dark().bg), pad: ui.Insets.all(20.0) })
-    v.col("onboarding",ui.Box { h: .Fill, gap: 12.0, style: base }) { mut v =>
-        v.text("title",panel.labels[0].text,ui.StyleId.none())
-        v.text("subtitle",panel.labels[1].text,ui.StyleId.none())
-        v.scroll("presets",ui.Box { h: .Fill, gap: 6.0 }) { mut v =>
-            for button in panel.buttons {
-                let on = home.selected.contains(button.title)
-                let title = if on { "✓  ${button.title}" } else { button.title.clone() }
-                v.button_styled(button.title,title,if on { selected } else { idle },.Preset(button.title.clone()))
+    let selected = v.style(choice_material(true,16.0))
+    let idle = v.style(choice_material(false,16.0))
+    let primary = v.style(choice_material(true,10.0))
+    let secondary = v.style(choice_material(false,10.0))
+    let base = v.style(paper())
+    let heading = v.style(heading_style(24.0))
+    let subhead = v.style(heading_style(15.0))
+    let field = v.style(input_bezel())
+    let track = ui.GridTrack.Fr { n: 1.0 }
+    v.col("onboarding",ui.Box { h: .Fill }) { mut v =>
+        draw_heading("Featured",mut v)
+        v.col("body",ui.Box { h: .Fill, gap: 14.0, style: base }) { mut v =>
+            v.text("title",panel.labels[0].text,heading)
+            v.text("subtitle",panel.labels[1].text,ui.StyleId.none())
+            v.scroll("presets",ui.Box { h: .Fill }) { mut v =>
+                v.grid("choices",ui.Box { gap: 12.0 },[track,track,track]) { mut v =>
+                    for button in panel.buttons {
+                        let on = home.selected.contains(button.title)
+                        let title = if on { "✓  ${button.title}" } else { button.title.clone() }
+                        v.button_box(button.title,title,.Fill,.Fixed(50.0),if on { selected } else { idle },.Preset(button.title.clone()))
+                    }
+                }
             }
-        }
-        v.text("custom-title",panel.labels[3].text,ui.StyleId.none())
-        v.field("custom",panel.placeholder,home.custom,ui.FieldSpec {}) { move text => .Custom(text) }
-        v.text("help",panel.labels[4].text,ui.StyleId.none())
-        v.row("actions",ui.Box { gap: 12.0 }) { mut v =>
-            v.text("status",home.status,ui.StyleId.none())
-            for action in panel.actions {
-                if action.action != "commit" || home.valid {
-                    v.button(action.action,action.title,.Home(action.event.clone()))
+            v.text("custom-title",panel.labels[3].text,subhead)
+            v.field("custom",panel.placeholder,home.custom,ui.FieldSpec { style: field }) { move text => .Custom(text) }
+            v.text("help",panel.labels[4].text,ui.StyleId.none())
+            v.row("actions",ui.Box { gap: 12.0, align: .Center }) { mut v =>
+                v.text("status",home.status,subhead)
+                v.spacer("space",.Fill,.Fixed(1.0))
+                for action in panel.actions {
+                    let apply = action.action == "commit"
+                    if !apply || home.valid {
+                        v.button_box(action.action,action.title,.Fixed(150.0),.Fixed(38.0),if apply { primary } else { secondary },.Home(action.event.clone()))
+                    }
                 }
             }
         }
@@ -153,14 +166,11 @@ fn draw_topics(home: Home, panel: tubecore.TopicPanel, mut v: ui.View<Msg>) {
 }
 
 fn draw_featured(s: State, mut v: ui.View<Msg>) {
-    v.scroll("featured",ui.Box { h: .Fill, gap: 10.0 }) { mut v =>
+    v.scroll("featured",ui.Box { h: .Fill }) { mut v =>
         let index: u64 = 0
         for group in s.home.shelves {
-            if group.identifier == "mix" {
-                v.text("header$index",group.title,ui.StyleId.none())
-            } else {
-                v.button("header$index",group.title,.Topic(group.title.clone()))
-            }
+            section_title("header$index",group.title,mut v)
+            if group.identifier != "mix" { v.on_click(.Topic(group.title.clone())) }
             if group.placeholder { v.text("empty$index",group.message,ui.StyleId.none()) }
             for tile in group.items {
                 let i = tile.queueIndex

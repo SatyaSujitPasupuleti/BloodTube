@@ -422,3 +422,109 @@ test "libmpv decodes local video and advances its playback clock" {
         } else { assert false }
     }
 }
+
+test "posters skip invalid IDs, avoid repeated failures and follow current rows" {
+    let s = State {}
+    s.results.push(Video { id: "../bad", title: "", author: "" })
+    s.results.push(Video { id: "abcdefghijk", title: "", author: "" })
+    s.results.push(Video { id: "ABCDEFGHIJK", title: "", author: "" })
+    assert next_poster(visible_rows(s),s.posters) == "abcdefghijk"
+    s.posters.push(Poster { id: "abcdefghijk", image: ui.ImageId.none() })
+    assert next_poster(visible_rows(s),s.posters) == "ABCDEFGHIJK"
+    s.collection = .Favorites
+    assert !has_poster_row(visible_rows(s),"abcdefghijk")
+    assert next_poster(visible_rows(s),s.posters).is_empty()
+}
+
+test "embedded surface produces successive opaque frames from the offline clip" {
+    provide { Player, std.sys.Host } {
+        let h = Player.create() ?? { assert false; return }
+        defer Player.destroy(h)
+        let _ = Player.option(h,c"vo",c"libmpv")
+        let _ = Player.option(h,c"ao",c"null")
+        assert prepare(h,false)
+        let surface = Player.surface(h) ?? { assert false; return }
+        defer Player.release(surface)
+        let path = std.sys.Env.var("BT_PLAYBACK_FIXTURE") ?? ""
+        assert send(h,"loadfile \"$path\" replace")
+        let pixels: [u8; 12288] = [0; 12288]
+        let first: u8 = 0
+        let changed = false
+        for i in 0..100 {
+            std.sys.Clock.sleep(std.time.millis(25))
+            if Player.render(surface,mut pixels,12288,64,48,0) == 1 {
+                assert pixels[3] == 255
+                if first > 0 && pixels[0] != first { changed = true; break }
+                first = pixels[0]
+            }
+        }
+        assert changed
+    }
+}
+
+test "embedded screen, TV and language controls build at compact width" {
+    let s = State { playing: "abcdefghijk" }
+    s.screen.embedded = true
+    s.screen.duration = 180
+    s.position = 90
+    s.screen.current = .Some(Video { id: s.playing.clone(), title: "Sample", author: "Creator" })
+    let scene = ui.Scene.open<Msg>(1024,800.0,560.0)
+    let shell = ui.FakeShell {}
+    let _ = scene.step_with(s,mut shell,ui.OutlineText {},draw)
+    on(mut s,.FavoriteCurrent)
+    assert s.saved.len() == 1
+    on(mut s,.QualityMenu)
+    assert s.screen.menu
+    on(mut s,.Quality(2160))
+    assert !s.screen.menu && s.resume == 90
+    on(mut s,.Tracks(true))
+    assert s.languages.waiting && s.languages.open
+    let _ = scene.step_with(s,mut shell,ui.OutlineText {},draw)
+    on(mut s,.DismissTracks)
+    install_receiver(mut s,[],1234)
+    s.tv.state.active = true
+    assert screen_size(800.0,560.0,true).w == 624.0
+    let _ = scene.step_with(s,mut shell,ui.OutlineText {},draw)
+}
+
+test "only trusted tracks for the playing video enter the language menu" {
+    let input = r#"{"id":"abcdefghijk","formats":[{"url":"https://rr1.googlevideo.com/v","protocol":"https","acodec":"mp4a","vcodec":"none","format_id":"140","language":"en","language_preference":10}],"subtitles":{"en":[{"name":"English","ext":"vtt","url":"https://www.youtube.com/captions"}],"bad":[{"ext":"vtt","url":"https://invalid.test/bad"}]}}"#
+    let list = languages_for("abcdefghijk",input)
+    assert list.audio.len() == 1 && list.audio[0].name == "en"
+    assert list.captions.len() == 1 && list.captions[0].name == "English"
+    assert languages_for("ABCDEFGHIJK",input).captions.is_empty()
+}
+
+test "Back restores search results after a channel and ignores late replies" {
+    let s = State {}
+    s.progress.terms = "Science"
+    s.progress.tab = 3
+    s.results = [Video { id: "abcdefghijk", title: "Moon", author: "Orbit", creator: "UC0000000000000000000001" }]
+    on(mut s,.Author(0))
+    let job = pending_search(mut s)
+    on(mut s,.Return)
+    assert s.progress.tab == 3 && s.query == "Science" && !s.busy
+    receive_search(mut s,ShelfReply { token: job.token, index: 0 })
+    assert s.results.len() == 1 && s.results[0].title == "Moon"
+}
+
+priv fn test_click(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
+    on(mut s,move msg)
+    cmds
+}
+
+test "clicking a rendered thumbnail dispatches the playing video" {
+    let s = State {}
+    s.home.names = ["Science"]
+    show_home(mut s,"launch")
+    let job = pending_search(mut s)
+    let clip = Video { id: "abcdefghijk", author: "Orbit", title: "Space" }
+    receive_search(mut s,ShelfReply { token: job.token, index: 0, rows: [clip] })
+    let scene = ui.Scene.open<Msg>(2048,960.0,680.0)
+    let shell = ui.FakeShell {}
+    let _ = scene.step_with(s,mut shell,ui.OutlineText {},draw)
+    scene.input_with(mut s,.Move { x: 88.0, y: 122.0 },draw,test_click)
+    scene.input_with(mut s,.Down { x: 88.0, y: 122.0 },draw,test_click)
+    scene.input_with(mut s,.Up { x: 88.0, y: 122.0 },draw,test_click)
+    assert s.command is .Some(.Load(_))
+}

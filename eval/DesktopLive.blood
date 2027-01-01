@@ -56,3 +56,42 @@ test "public search returns playable IDs" {
         } else { assert false }
     }
 }
+
+test "live embedded renderer delivers changing frames at 1080p and 2160p with audio" {
+    provide { Player, std.sys.Host } {
+        let h = Player.create() ?? { assert false; return }
+        defer Player.destroy(h)
+        let _ = Player.option(h,c"ao",c"null")
+        assert prepare(h,false)
+        let surface = Player.surface(h) ?? { assert false; return }
+        defer Player.release(surface)
+        assert send(h,"set vo libmpv")
+        let s = State {}
+        s.screen.embedded = true
+        let pixels: [u8; 57600] = [0; 57600]
+        for height in [1080u64,2160u64] {
+            s.height = height
+            s.resume = 35
+            apply(h,mut s,.Load("aqz-KE-bpKQ"))
+            let changed = false
+            let first: u64 = 0
+            let count: u64 = 0
+            let ticks: u64 = 0
+            while ticks < 2200 && (!changed || count < 12) {
+                std.sys.Clock.sleep(std.time.millis(20))
+                ticks += 1
+                if Player.render(surface,mut pixels,57600,160,90,0) != 1 { continue }
+                if number(h,c"height") != height.to_f64() || number(h,c"time-pos") < 35.0 { continue }
+                let sum: u64 = 0
+                let i: u64 = 0
+                while i < 57600 { sum += pixels[i].to_u64(); i += 68 }
+                if count == 0 { first = sum }
+                else if first != sum { changed = true }
+                count += 1
+            }
+            assert changed && count >= 12
+            assert number(h,c"audio-params/samplerate") > 0.0
+        }
+        apply(h,mut s,.Stop)
+    }
+}

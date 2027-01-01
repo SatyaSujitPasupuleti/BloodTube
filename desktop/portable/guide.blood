@@ -36,6 +36,7 @@ fn open_channel(mut s: State, row: u64) {
 
 fn visit_creator(mut s: State, move pick: Video) {
     if !tubecore.channel_id(std.bytes.of_str(pick.creator)) { return }
+    remember_page(mut s)
     s.collection = .Results
     let plan = tubecore.browse(tubecore.BrowseRequest {
         current: s.progress.token, tab: 4, limit: 16, queries: [],
@@ -138,31 +139,78 @@ fn save_guide(mut s: State) {
 
 fn draw_guide(s: State, mut v: ui.View<Msg>) {
     let view = guide_view(s)
-    v.scroll("guide-list",ui.Box { h: .Fill, gap: 8.0 }) { mut v =>
+    let base = v.style(enamel(0x223e5d,0x070e1b,10.0))
+    let strip = v.style(enamel(0x48596f,0x182334,6.0))
+    let tile = v.style(enamel(0x213d5e,0x101d31,8.0))
+    let selected = v.style(enamel(0xffedbd,0xe3a544,8.0))
+    let black = v.style(enamel(0x10151b,0x030508,0.0))
+    let saved = enamel(0x52647d,0x1a283c,8.0)
+    saved.color = .Some(swatch(-1.0))
+    let save = v.style(saved)
+    let light = v.style(lettering(0xffffff,13.0))
+    let heading = v.style(lettering(0xffffff,23.0))
+    let gold = v.style(lettering(0xffda87,13.0))
+    let secondary = v.style(lettering(0xb9cee3,12.0))
+    let ink = v.style(lettering(0x19273a,13.0))
+    v.scroll("guide-list",ui.Box { h: .Fill, gap: 6.0, style: base }) { mut v =>
         if view.cells.is_empty() {
-            v.text("heading",view.heading,ui.StyleId.none())
-            v.text("help",view.help,ui.StyleId.none())
-            if view.retry { v.button("retry","Try again",.Guide) }
+            v.text("heading",view.heading,heading)
+            v.text("help",view.help,light)
+            if view.retry { v.button_styled("retry","Try again",gold,.Guide) }
         } else {
-            v.row("toolbar",ui.Box { gap: 8.0 }) { mut v =>
-                v.text("range",view.range,ui.StyleId.none())
-                for button in view.actions {
-                    if !button.enabled { continue }
-                    if button.action == "page" { v.button("page${button.tag}",button.title,.GuidePage(button.tag)) }
-                    if button.action == "save" { v.button("save",button.title,.GuideSave) }
+            if selected_video(s) is .Some(video) {
+                v.row("preview",ui.Box { gap: 16.0, align: .Center }) { mut v =>
+                    let image = poster_image(s.posters,video.id)
+                    if image.is_none() { v.rect("well",ui.Box { w: .Fixed(320.0), h: .Fixed(180.0), style: black }) }
+                    else { v.image("art",ui.Size { w: 320.0, h: 180.0 },image) }
+                    v.on_click(.GuidePlay)
+                    v.col("metadata",ui.Box { gap: 7.0 }) { mut v =>
+                        v.text("station",view.eyebrow,gold)
+                        v.text_box("title",video.title,.Fill,.Fixed(60.0),heading)
+                        v.text("stats","${video.author}   ${video.stats}",secondary)
+                        v.row("actions",ui.Box { gap: 8.0 }) { mut v =>
+                            v.button_styled("play","▶  Play",selected,.GuidePlay)
+                            for button in view.actions {
+                                if button.action == "save" { v.button_styled("save",button.title,save,.GuideSave) }
+                            }
+                        }
+                    }
                 }
             }
-            for cover in view.cover { v.button("preview",cover.accessibility,.GuidePlay) }
+            v.row("toolbar",ui.Box { gap: 10.0, style: strip, align: .Center }) { mut v =>
+                v.text("title","Channel Guide",light)
+                v.spacer("gap",.Fill,.Fixed(1.0))
+                v.text("range",view.range,secondary)
+                for button in view.actions {
+                    if button.enabled && button.action == "page" { v.button_styled("page${button.tag}",button.title,light,.GuidePage(button.tag)) }
+                }
+            }
+            v.row("columns",ui.Box { gap: 4.0 }) { mut v =>
+                for name in view.headers { v.text_box(name,name,.Fill,.Fixed(17.0),secondary) }
+            }
             for channel in view.cells {
                 if channel.action != "channel" { continue }
-                v.button("channel${channel.row}","${channel.number}   ${channel.title}",.Channel(channel.row))
-                for cell in view.cells {
-                    if cell.row != channel.row || cell.action == "channel" { continue }
-                    let label = "${view.headers[cell.column+1]}   ${cell.title}"
-                    if cell.enabled {
-                        let text = if cell.selected { "▶  $label" } else { label }
-                        v.button("pick${cell.tag}",text,.Select(cell.tag))
-                    } else { v.text("empty${cell.frame}",label,ui.StyleId.none()) }
+                v.row("row${channel.row}",ui.Box { gap: 4.0 }) { mut v =>
+                    v.col("station",ui.Box { h: .Fixed(76.0), style: tile, gap: 4.0 }) { mut v =>
+                        v.text("number","CH ${channel.number}",gold)
+                        v.text_box("label",channel.title,.Fill,.Fixed(36.0),light)
+                    }
+                    v.on_click(.Channel(channel.row))
+                    for cell in view.cells {
+                        if cell.row != channel.row || cell.action == "channel" { continue }
+                        v.col("pick${cell.frame}",ui.Box { h: .Fixed(76.0), style: if cell.selected { selected } else { tile } }) { mut v =>
+                            v.row("program",ui.Box { gap: 6.0, align: .Center }) { mut v =>
+                                if cell.artwork && cell.column < s.guide.stations[cell.row].len() {
+                                    let video = s.guide.stations[cell.row][cell.column]
+                                    let thumb = poster_image(s.posters,video.id)
+                                    if thumb.is_none() { v.rect("blank",ui.Box { w: .Fixed(80.0), h: .Fixed(45.0), style: black }) }
+                                    else { v.image("art",ui.Size { w: 80.0, h: 45.0 },thumb) }
+                                }
+                                v.text_box("label",cell.title,.Fill,.Fixed(57.0),if cell.selected { ink } else { light })
+                            }
+                        }
+                        if cell.enabled { v.on_click(.Select(cell.tag)) }
+                    }
                 }
             }
         }

@@ -161,6 +161,7 @@ class Setup(Gtk.Window):
 
     def launch(self, graphics, helper):
         env = dict(os.environ, PATH=str(helper.parent) + ":" + os.environ["PATH"])
+        env["BT_POSTER_HELPER"] = str(ROOT / "thumbnail.py")
         env["LD_LIBRARY_PATH"] = str(graphics) + (":" + env["LD_LIBRARY_PATH"] if env.get("LD_LIBRARY_PATH") else "")
         try:
             os.execve(ROOT / "BloodTube", ["BloodTube", *sys.argv[1:]], env)

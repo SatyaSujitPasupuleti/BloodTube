@@ -28,7 +28,9 @@ if ($exports -notcontains 'mpv_create') { throw 'No mpv exports' }
 lib.exe /nologo /def:mpv.def /machine:x64 /out:mpv.lib
 if ($LASTEXITCODE) { throw 'Import library creation failed' }
 "LIB=$env:RUNNER_TEMP;$env:LIB" >> $env:GITHUB_ENV
-"INCLUDE=$env:INCLUDE" >> $env:GITHUB_ENV
+$render = Get-ChildItem mpv -Recurse -Filter render.h | Where-Object { $_.Directory.Name -eq "mpv" } | Select-Object -First 1
+if (!$render) { throw "Missing mpv render headers" }
+"INCLUDE=$($render.Directory.Parent.FullName);$env:INCLUDE" >> $env:GITHUB_ENV
 # Run each native test in isolation to get per-test process failures.
 'BLOOD_TEST_COHORT=0' >> $env:GITHUB_ENV
 'BLOOD_TEST_PROFILE=1' >> $env:GITHUB_ENV

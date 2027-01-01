@@ -1,0 +1,96 @@
+namespace tubedesktop
+
+struct LanguageTrack { name: str, url: str }
+struct TrackList { audio: Vec<LanguageTrack> = [], captions: Vec<LanguageTrack> = [] }
+struct Languages {
+    open: bool = false
+    captions: bool = false
+    waiting: bool = false
+    loaded: bool = false
+    tracks: TrackList = TrackList {}
+}
+
+fn languages_for(id: str, output: str) -> TrackList {
+    let list = TrackList {}
+    let root = std.json.Value.parse(output) ?? return list
+    if tubecore.field(root,"id") != id { return list }
+    let json = tubecore.extractor_sources(std.bytes.of_str(output),true)
+    if (try std.json.decode<tubecore.PlaybackSources>(json)).ok() is .Some(sources) {
+        for code in sources.languages {
+            let source = sources.dubs.get(code) ?? continue
+            if tubecore.stream_address(source.url,false) {
+                list.audio.push(LanguageTrack { name: code.clone(), url: source.url.clone() })
+            }
+        }
+    }
+    for key in tubecore.caption_sources() {
+        let langs = root.get_view(key) ?? continue
+        if langs is .Object { keys, values } {
+            let i: u64 = 0
+            while i < keys.len() {
+                let code = keys.get(i)
+                let variants = values.get(i)
+                i += 1
+                if !variants.is_array() { continue }
+                let k: u64 = 0
+                while k < variants.len() {
+                    let variant = variants.at_view(k) ?? break
+                    k += 1
+                    let url = tubecore.field(variant,"url")
+                    if tubecore.field(variant,"ext") != "vtt" || !tubecore.stream_address(url,true) { continue }
+                    let name = tubecore.field(variant,"name")
+                    let label = if name.is_empty() { code.clone() } else { name }
+                    list.captions.push(LanguageTrack { name: if key == "subtitles" { label } else { "$label (auto)" }, url })
+                    break
+                }
+            }
+        }
+    }
+    list
+}
+
+fn open_languages(mut s: State, captions: bool) {
+    s.languages.open = true
+    s.languages.captions = captions
+    if s.languages.loaded || s.languages.waiting { return }
+    s.languages.waiting = true
+    s.details.job = .Some(InfoJob {
+        id: s.playing.clone(), epoch: s.details.epoch, token: 0, languages: true,
+        request: tubecore.watch_request(s.playing)
+    })
+}
+
+fn language_menu(menu: Languages, mut v: ui.View<Msg>) {
+    let bar = v.style(enamel(0xb9cce2,0x4d698b,12.0))
+    let paper = v.style(paper())
+    let title = v.style(lettering(0xffffff,18.0))
+    let key = v.style(key_material(false,false))
+    let item = v.style(choice_material(false,7.0))
+    v.col("tracks",ui.Box { h: .Fill, style: paper }) { mut v =>
+        v.row("header",ui.Box { align: .Center, gap: 16.0, style: bar }) { mut v =>
+            v.button_styled("back","‹ Now Playing",key,.DismissTracks)
+            v.text("title",if menu.captions { "Subtitles" } else { "Audio language" },title)
+        }
+        v.scroll("list",ui.Box { h: .Fill, gap: 5.0 }) { mut v =>
+            if menu.captions { v.button_styled("off","Off",key,.Control(.SubOff)) }
+            v.button_styled("cycle","Cycle built-in tracks",key,if menu.captions { .Control(.Captions) } else { .Control(.Audio) })
+            let entries = if menu.captions { menu.tracks.captions } else { menu.tracks.audio }
+            if menu.waiting { v.text("wait","Loading languages…",ui.StyleId.none()) }
+            else if entries.is_empty() { v.text("none","No additional tracks available",ui.StyleId.none()) }
+            let index: u64 = 0
+            for track in entries {
+                v.button_box("$index",track.name,.Fill,.Fixed(36.0),item,.ChooseTrack(index))
+                index += 1
+            }
+        }
+    }
+}
+
+fn add_track(h: Handle, sub: bool, track: LanguageTrack) -> bool needs { Player } {
+    if !tubecore.stream_address(track.url,sub) { return false }
+    provide { std.mem.Arena } {
+        let url = std.ffi.CStr.from_str(track.url) ?? return false
+        let name = std.ffi.CStr.from_str(track.name) ?? return false
+        Player.track(h,if sub { 1 } else { 0 },url,name) >= 0
+    }
+}
