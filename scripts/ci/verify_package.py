@@ -135,6 +135,7 @@ exit(found ? 0 : 1)
         env["https_proxy"] = env["HTTPS_PROXY"] = "http://127.0.0.1:1"
     onboarding = blocker is not None
     hwnd = None
+    client = None
     app = subprocess.Popen([str(exe)], cwd=folder, env=env)
     try:
         for _ in range(220):
@@ -169,6 +170,7 @@ exit(found ? 0 : 1)
             else:
                 ready = subprocess.run(["xdotool", "search", "--onlyvisible", "--name", "^BloodTube$"]).returncode == 0
             if ready and helper.is_file() and helper.stat().st_size > 7:
+                client = hwnd
                 time.sleep(3)
                 if app.poll() is None:
                     if onboarding:
@@ -179,7 +181,18 @@ exit(found ? 0 : 1)
     finally:
         if app.poll() is None:
             if sys.platform == "win32":
-                subprocess.run(["taskkill", "/F", "/T", "/PID", str(app.pid)], check=True)
+                # Close the verified window normally. Force-killing a tree while
+                # thumbnail helpers are exiting can race their process handles.
+                if client and user.PostMessageW(client, 0x0010, 0, 0):  # WM_CLOSE
+                    try:
+                        code = app.wait(timeout=60)
+                        if code:
+                            raise RuntimeError(f"Packaged client exited with {code}")
+                    except subprocess.TimeoutExpired:
+                        subprocess.run(["taskkill", "/F", "/T", "/PID", str(app.pid)], check=True)
+                        raise RuntimeError("BloodTube did not finish closing") from None
+                elif app.poll() is None:
+                    subprocess.run(["taskkill", "/F", "/T", "/PID", str(app.pid)], check=True)
             else:
                 app.kill()
         app.wait()

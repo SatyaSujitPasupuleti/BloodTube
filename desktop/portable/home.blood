@@ -166,14 +166,11 @@ fn draw_topics(home: Home, panel: tubecore.TopicPanel, mut v: ui.View<Msg>) {
 }
 
 fn draw_featured(s: State, mut v: ui.View<Msg>) {
-    v.scroll("featured",ui.Box { h: .Fill, gap: 10.0 }) { mut v =>
+    v.scroll("featured",ui.Box { h: .Fill }) { mut v =>
         let index: u64 = 0
         for group in s.home.shelves {
-            if group.identifier == "mix" {
-                v.text("header$index",group.title,ui.StyleId.none())
-            } else {
-                v.button("header$index",group.title,.Topic(group.title.clone()))
-            }
+            section_title("header$index",group.title,mut v)
+            if group.identifier != "mix" { v.on_click(.Topic(group.title.clone())) }
             if group.placeholder { v.text("empty$index",group.message,ui.StyleId.none()) }
             for tile in group.items {
                 let i = tile.queueIndex

@@ -58,3 +58,9 @@ These cover home topics, guide navigation, search and channel links, favorites, 
 For a separate Chrome comparison, run `node eval/chrome.mjs "$(mktemp)" 360 720 1080 1440 2160` in a desktop session. It opens a visible muted browser using a disposable profile. This comparison is optional and Chrome may use a different codec.
 
 To add a check, put pure assertions in tests/macos/Rules.blood or a native fixture linked by check.sh in the disposable package. For a live scenario, extend macos/Player.m and register its case in run.py. Keep fixtures and window automation inside this directory.
+
+### Portable window comparison
+
+Run `python desktop/build.py --visual-client` on each target to build a separate, unbundled Visual executable. Set `BT_VISUAL_CASE` to Featured, Search, Channel, Favorites, History, Subscriptions, Guide, Player or Live. It uses the clips and playback time in `macos/Visual.h` with the production drawing functions. The Motion case additionally renders a moving libmpv test source. Keep the client area at 1210 × 720 logical points when the display allows it.
+
+Name each client-area capture after its case, for example `Featured.png`. Run `python eval/compare.py MAC_DIR WINDOWS_DIR LINUX_DIR review.html` to produce a local side-by-side sheet. Review the rows, navigation, playback controls and channel dial at each system’s actual size. This checks capture presence and size. It does not score pixel equality across fonts or replace the Mac Classic hash gate. The review file embeds the screenshots and should remain outside version control.

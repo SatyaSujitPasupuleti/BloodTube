@@ -154,14 +154,23 @@ fn draw_feed(tv: Receiver, dialog: tubecore.FeedDialog, mut v: ui.View<Msg>) {
     let active = v.style(key_material(true,true))
     let idle = v.style(key_material(true,false))
     let base = v.style(paper())
+    let heading = v.style(heading_style(23.0))
+    let field = v.style(input_bezel())
     v.col("tv-feeds",ui.Box { style: base, gap: 12.0, h: .Fill }) { mut v =>
-        v.text("title",dialog.title,ui.StyleId.none())
+        draw_heading("Live TV",mut v)
+        v.text("title",dialog.title,heading)
         v.text("help",dialog.help,ui.StyleId.none())
-        for key in dialog.buttons {
-            let on = tv.selected.contains(key.title)
-            v.button_styled(key.title,key.title,if on { active } else { idle },.Feed(key.title.clone()))
+        let track = ui.GridTrack.Fr { n: 1.0 }
+        v.scroll("choices",ui.Box { h: .Fill }) { mut v =>
+            v.grid("channels",ui.Box { gap: 10.0 },[track,track,track]) { mut v =>
+                for key in dialog.buttons {
+                    let on = tv.selected.contains(key.title)
+                    let label = if on { "✓  ${key.title}" } else { key.title.clone() }
+                    v.button_box(key.title,label,.Fill,.Fixed(46.0),if on { active } else { idle },.Feed(key.title.clone()))
+                }
+            }
         }
-        v.field("topics",dialog.placeholder,tv.custom,ui.FieldSpec {}) { move text => .FeedText(text) }
+        v.field("topics",dialog.placeholder,tv.custom,ui.FieldSpec { style: field }) { move text => .FeedText(text) }
         v.row("actions",ui.Box { gap: 8.0 }) { mut v =>
             v.button_styled("save",dialog.accept,active,.TV("feeds",1))
             v.button_styled("cancel",dialog.cancel,idle,.TV("feeds",0))
@@ -172,27 +181,71 @@ fn draw_feed(tv: Receiver, dialog: tubecore.FeedDialog, mut v: ui.View<Msg>) {
 fn draw_receiver(s: State, mut v: ui.View<Msg>) {
     let standard = v.style(key_material(false,false))
     let active = v.style(key_material(true,true))
-    v.row("receiver",ui.Box { gap: 8.0 }) { mut v =>
-        for key in s.tv.keys {
-            let event = match key.action {
-                "step" => "step"
-                "list" => "menu"
-                "add" => "addFeed"
-                "edit" => "editFeeds"
-                _ => continue
-            }
-            let dial = event == "menu"
-            let title = if dial { s.tv.banner.clone() } else { key.title.clone() }
-            v.button_styled("${key.action}${key.tag}",title,if dial { active } else { standard },.TV(event,key.tag))
+    let metal = enamel(0xf9fbfc,0xa4abb2,3.0)
+    metal.radius = 12.0
+    metal.border_w = 1.0
+    metal.border = .Some(ui.Color.from_rgb(0x343a41,1.0))
+    metal.color = .Some(ui.Color.from_rgb(0x141719,1.0))
+    metal.font = ui.Font.sized(13.0,ui.FACE_BOLD)
+    metal.text_align = .Some(.Center)
+    let idle = v.style(metal)
+    let readout = v.style(lettering(0x73efcd,21.0))
+    let topic = v.style(lettering(0xacfee6,13.0))
+    let panel = enamel(0x060c0d,0x152323,6.0)
+    panel.radius = 8.0
+    panel.color = .Some(ui.Color.from_rgb(0x73efcd,1.0))
+    panel.text_align = .Some(.Center)
+    let dial = v.style(panel)
+    let stamp = v.style(lettering(0x243339,11.0))
+    let n = s.tv.state.topic + 1
+    let number = if n < 10 { "CH 0$n" } else { "CH $n" }
+    let name = s.tv.state.channels.get(s.tv.state.topic) ?? s.tv.banner.clone()
+    v.col("receiver",ui.Box { w: .Fixed(144.0), gap: 7.0, h: .Fill, align: .Center }) { mut v =>
+        v.col("dial",ui.Box { style: dial, align: .Center, gap: 4.0 }) { mut v =>
+            v.text("channel",number,readout)
+            v.text("name",name,topic)
         }
-        v.button_styled("off","TV Off",standard,.Control(.Stop))
-    }
-    if s.tv.menu {
-        v.scroll("channels",ui.Box { h: .Fill, gap: 6.0 }) { mut v =>
-            for ch in s.tv.choices {
-                if ch.action == "separator" { continue }
-                let event = if ch.action == "add" { "addFeed" } else { "tune" }
-                v.button_styled("${ch.action}${ch.tag}",ch.title,if ch.selected { active } else { standard },.TV(event,ch.tag))
+        v.on_click(.TV("menu",0))
+        v.text("label","CHANNEL",stamp)
+        v.row("tuner",ui.Box { gap: 2.0 }) { mut v =>
+            v.button_box("prev","−",.Fill,.Fixed(32.0),idle,.TV("step",-1))
+            v.button_box("next","+",.Fill,.Fixed(32.0),idle,.TV("step",1))
+        }
+        v.row("channels",ui.Box { gap: 4.0 }) { mut v =>
+            v.button_box("list","List",.Fill,.Fixed(27.0),idle,.TV("menu",0))
+            v.button_box("edit","Edit",.Fill,.Fixed(27.0),idle,.TV("editFeeds",1))
+        }
+        v.button_box("add","+ Add Feed",.Fill,.Fixed(28.0),idle,.TV("addFeed",0))
+        v.button_box("limit","${s.height}p ▾",.Fill,.Fixed(26.0),dial,.QualityMenu)
+        if s.screen.menu {
+            v.scroll("quality",ui.Box { h: .Fill, gap: 4.0 }) { mut v =>
+                for h in [360u64,720u64,1080u64,1440u64,2160u64] {
+                    v.button_box("$h","${h}p",.Fill,.Fixed(26.0),idle,.Quality(h))
+                }
+            }
+        }
+        v.row("languages",ui.Box { gap: 4.0 }) { mut v =>
+            v.button_box("cc","CC",.Fill,.Fixed(25.0),idle,.Tracks(true))
+            v.button_box("audio","Audio",.Fill,.Fixed(25.0),idle,.Tracks(false))
+        }
+        if !s.tv.menu && !s.screen.menu {
+            let grille = v.style(enamel(0x737c85,0x535d66,0.0))
+            v.col("speaker",ui.Box { h: .Fill, gap: 3.0 }) { mut v =>
+                let i: u64 = 0
+                while i < 27 {
+                    v.rect("slot$i",ui.Box { h: .Fill, style: grille })
+                    i += 1
+                }
+            }
+        }
+        v.button_box("off","TV Off",.Fill,.Fixed(25.0),idle,.Control(.Stop))
+        if s.tv.menu {
+            v.scroll("choices",ui.Box { h: .Fill, gap: 6.0 }) { mut v =>
+                for ch in s.tv.choices {
+                    if ch.action == "separator" { continue }
+                    let event = if ch.action == "add" { "addFeed" } else { "tune" }
+                    v.button_styled("${ch.action}${ch.tag}",ch.title,if ch.selected { active } else { standard },.TV(event,ch.tag))
+                }
             }
         }
     }

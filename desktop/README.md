@@ -23,9 +23,9 @@ The first build fetches the dependencies pinned in [package.lock](package.lock) 
 
 ## Portable client
 
-Linux and Windows still use the [standalone Blood UI](portable/client.blood) and libmpv output window. On macOS this client is available explicitly with `python3 desktop/build.py --portable`. It does not have the Mac browser, embedded video or AVKit PiP. It uses a separate favorites file under .bloodtube in LOCALAPPDATA, XDG_DATA_HOME or HOME.
+Windows and Linux share the [Blood browser](portable/client.blood), Classic-style navigation, thumbnail rows, program guide and TV controls. The [player](portable/screen.blood) displays frames from libmpv’s software render API in the Blood window. A [small C adapter](portable/frame.c) binds the render parameters. If the renderer cannot initialize, libmpv can still supply a standalone video window. The optional portable Mac build is for development. Packaged Windows and Linux launchers supply their platform thumbnail decoders.
 
-Float video requests a borderless, always-on-top native libmpv window sized to fit 416 × 260, preserving aspect ratio across quality changes. Restore window reapplies the earlier scale, border and fullscreen state. Stacking depends on the window manager. This path does not use Windows Compact Overlay.
+Browse and PiP switch the same playback session to an always-on-top libmpv window. Full screen uses the native mpv video output. The window manager controls stacking and resizing. This is a floating window on Windows and Linux, without Windows Compact Overlay or AVKit system integration. Quality and subtitle availability depend on the source. The portable language menus offer additional direct audio and WebVTT tracks and a fallback to cycling the tracks already loaded by mpv. The Mac player has separate decoder and caption paths.
 
 Use the [native UI toolchain](https://github.com/anomalyco/blood/blob/427981f4d5a53da52eaa1f70b75170bd23c2de46/pkg/ui/README.md), libmpv and a matching platform build of bdlp on PATH. Linux requires the Blood UI Wayland or X11 and Vulkan dependencies. Windows needs the experimental Win32 and Direct3D toolchain and mpv import library and DLL. Use `python3 desktop/build.py` on Linux or `py -3 desktop/build.py` on Windows. The outputs are `out/desktop/BloodTube` and `out/desktop/BloodTube.exe` respectively.
 

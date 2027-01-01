@@ -1,0 +1,112 @@
+namespace tubedesktop
+
+// Parallel to eval/macos/Visual.h. Linked only into the visual test executable.
+fn visual_state(name: str) -> State {
+    let s = State { status: "" }
+    let clips = [
+        Video { id: "abcdefghij1", title: "A journey through the solar system", author: "Orbit", runtime: "8:52", stats: "42,000 views" },
+        Video { id: "abcdefghij2", title: "How the tides change", author: "Field Notes", runtime: "3:19", stats: "984 views" },
+        Video { id: "abcdefghij3", title: "Night photography", author: "Aperture", runtime: "14:38", stats: "8,450 views" }
+    ]
+    for item in clips { s.saved.push(item.clone()) }
+    s.history = [clips[2].clone()]
+    s.subscriptions = [clips[0].clone()]
+    s.results = s.saved.clone()
+    s.query = "Science"
+    match name {
+        "Featured" => {
+            s.query = ""
+            s.home.names = ["Science","Travel"]
+            show_home(mut s,"launch")
+            let token = s.progress.token
+            receive_search(mut s,ShelfReply { token, index: 0, rows: s.saved.clone() })
+            receive_search(mut s,ShelfReply { token, index: 1, rows: [clips[1].clone()] })
+        }
+        "History" => { s.query = ""; s.collection = .History }
+        "Favorites" => { s.query = ""; s.collection = .Favorites }
+        "Subscriptions" => { s.query = ""; s.collection = .Channels }
+        "Channel" => { s.progress.tab = 4; s.progress.creator = "Orbit" }
+        "Search" => { s.progress.tab = 3; s.progress.terms = "Science" }
+        "Guide" => {
+            s.progress.tab = 5
+            s.progress.terms = "Science"
+            s.progress.topics = ["Science"]
+            s.guide.stations = [s.saved.clone()]
+        }
+        "Live" | "Player" | "Motion" => {
+            s.playing = clips[0].id.clone()
+            s.screen.current = .Some(clips[0].clone())
+            s.screen.embedded = true
+            s.position = 80
+            s.screen.duration = 532
+            s.status = ""
+            if name == "Live" {
+                install_receiver(mut s,["Science"],1)
+                s.tv.state.active = true
+                s.tv.banner = "CH 01   Science"
+            }
+        }
+        _ => {}
+    }
+    s
+}
+
+pub fn main() {
+    provide { std.sys.Host, ui.WindowHost, Player } {
+        let name = std.sys.Env.var("BT_VISUAL_CASE") ?? "Featured"
+        let s = visual_state(name)
+        let runner = ui.app.Runner.open<ui.app.Main,Msg>()
+        defer runner.close()
+        let player: Option<Handle> = .None
+        let surface: Option<Surface> = .None
+        let buffer = FrameBuffer {}
+        if name == "Motion" {
+            if Player.create() is .Some(h) {
+                let _ = Player.option(h,c"vo",c"libmpv")
+                let _ = Player.option(h,c"ao",c"null")
+                if prepare(h,false) {
+                    surface = Player.surface(h)
+                    let _ = send(h,"loadfile out/desktop/Motion.y4m replace")
+                }
+                player = .Some(h)
+            }
+        }
+        let ready = false
+        loop {
+            if !runner.next(mut s,{ state, mut shell =>
+                shell.window_with(ui.app.MAIN,"BloodTube",ui.app.WindowSpec {
+                    theme: .Light, capacity: 2048, kind: .Standard { initial_size: ui.app.Size.new(1210.0,720.0) }
+                })
+                shell.every("ready",std.time.millis(if state.screen.embedded { 16 } else { 100 }),.Poll)
+            },{ _, state, mut view => draw(state,mut view) },
+            { mut state, move event, mut _cmds => on(mut state,move event) }) { break }
+            if surface is .Some(ctx) {
+                present_frame(ctx,mut buffer,mut s,mut runner)
+                continue
+            }
+            if ready || !runner.is_open(ui.app.MAIN) { continue }
+            ready = true
+            if name == "Guide" { continue }
+            let pixels = Vec.with_capacity<u8>(230400)
+            let y: u64 = 0
+            while y < 180 {
+                let x: u64 = 0
+                while x < 320 {
+                    let rim = x < 12 || y < 12 || x >= 308 || y >= 168
+                    pixels.push(if rim { 36 } else { 205 })
+                    pixels.push(if rim { 83 } else { 218 })
+                    pixels.push(if rim { 118 } else { 228 })
+                    pixels.push(255)
+                    x += 1
+                }
+                y += 1
+            }
+            let id = ui.ImageId.none()
+            let _ = runner.with_window(ui.app.MAIN,{ mut w => id = w.upload_image(pixels,320,180) })
+            for clip in s.saved { s.posters.push(Poster { id: clip.id.clone(), image: id }) }
+            runner.invalidate(ui.app.MAIN)
+        }
+        if surface is .Some(ctx) { Player.release(ctx) }
+        if player is .Some(h) { Player.destroy(h) }
+    }
+}

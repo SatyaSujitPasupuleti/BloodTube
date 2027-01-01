@@ -1,6 +1,7 @@
 namespace tubedesktop
 
 struct InfoJob {
+    languages: bool = false
     id: str
     epoch: u64
     token: u64
@@ -8,6 +9,7 @@ struct InfoJob {
 }
 
 struct InfoReply {
+    tracks: Option<TrackList> = .None
     id: str
     epoch: u64
     token: u64
@@ -33,7 +35,8 @@ fn info_worker(jobs: std.sync.Channel<InfoJob>, replies: std.sync.Channel<InfoRe
         }
         let output = extract_text(job.request) ?? ""
         let reply = InfoReply { id: job.id, epoch: job.epoch, token: job.token }
-        if reply.token == 0 { reply.metadata = tubecore.inspect_watch(reply.id,output) }
+        if job.languages { reply.tracks = .Some(languages_for(reply.id,output)) }
+        else if reply.token == 0 { reply.metadata = tubecore.inspect_watch(reply.id,output) }
         else { reply.comments = tubecore.comments(std.bytes.of_str(output),reply.id) }
         let _ = replies.try_send(move reply)
     }
@@ -67,6 +70,14 @@ fn details_event(mut s: State, event: str) {
 }
 
 fn receive_details(mut s: State, move reply: InfoReply) {
+    if reply.tracks is .Some(list) {
+        if reply.id == s.playing && s.languages.waiting {
+            s.languages.waiting = false
+            s.languages.loaded = true
+            s.languages.tracks = list.clone()
+        }
+        return
+    }
     if reply.epoch != s.details.epoch || reply.id != s.playing { return }
     if reply.token == 0 {
         if !s.details.opening { return }
@@ -93,9 +104,12 @@ priv fn apply_details(mut s: State, move plan: tubecore.InspectorPlan) {
                 })
             }
             "dismiss" => close_details(mut s)
-            "channel" => visit_creator(mut s,Video {
+            "channel" => {
+                if s.screen.embedded && !s.floating { s.command = .Some(.Float) }
+                visit_creator(mut s,Video {
                 id: s.playing.clone(), title: "", author: plan.title.clone(), creator: plan.channel.clone()
-            })
+                })
+            }
             _ => {}
         }
     }

@@ -53,7 +53,7 @@ fn update_posters(mut s: State, mut runner: ui.app.Runner<ui.app.Main,Msg>, jobs
             runner.invalidate(ui.app.MAIN)
         }
     }
-    if s.loading_poster { return }
+    if s.loading_poster || (!s.playing.is_empty() && !s.floating && s.screen.embedded) { return }
     let rows = visible_rows(s)
     let keep: Vec<Poster> = []
     for p in s.posters {
@@ -63,7 +63,7 @@ fn update_posters(mut s: State, mut runner: ui.app.Runner<ui.app.Main,Msg>, jobs
         }
     }
     s.posters = move keep
-    if s.collection is .Channels || details_open(s.details) || s.home.editor is .Some(_) { return }
+    if details_open(s.details) || s.home.editor is .Some(_) { return }
     let id = next_poster(visible_rows(s),s.posters)
     if !id.is_empty() {
         s.loading_poster = true

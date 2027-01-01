@@ -74,7 +74,7 @@ priv fn dns_host(authority: str) -> str {
 
 // Keep signed bytes unchanged. A source must have an absolute HTTPS
 // address, no credentials and a host inside the selected service.
-fn stream_address(url: str, caption: bool) -> bool {
+pub fn stream_address(url: str, caption: bool) -> bool {
     if !url.starts_with("https://") { return false }
     let end = url.find_from("/",8) ?? return false
     let host = dns_host(std.text.lower(url[8..end]))

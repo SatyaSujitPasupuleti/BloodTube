@@ -10,7 +10,7 @@ def counts():
     for folder, group in (("core", "Shared core"), ("desktop/mac", "Mac entry + adapter"),
                           ("videos", "Mac entry + adapter"), ("desktop/portable", "Portable client")):
         for path in (ROOT / folder).rglob("*"):
-            if path.suffix not in {".blood", ".m", ".h"} or path.name in {"package.blood", "tests.blood", "Host.m"}:
+            if path.suffix not in {".blood", ".m", ".h", ".c"} or path.name in {"package.blood", "tests.blood", "Host.m"}:
                 continue
             if path.name.endswith("_test.blood") or any(part.startswith(".") for part in path.relative_to(ROOT).parts):
                 continue
