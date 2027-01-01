@@ -422,3 +422,16 @@ test "libmpv decodes local video and advances its playback clock" {
         } else { assert false }
     }
 }
+
+test "posters skip invalid IDs, avoid repeated failures and follow current rows" {
+    let s = State {}
+    s.results.push(Video { id: "../bad", title: "", author: "" })
+    s.results.push(Video { id: "abcdefghijk", title: "", author: "" })
+    s.results.push(Video { id: "ABCDEFGHIJK", title: "", author: "" })
+    assert next_poster(visible_rows(s),s.posters) == "abcdefghijk"
+    s.posters.push(Poster { id: "abcdefghijk", image: ui.ImageId.none() })
+    assert next_poster(visible_rows(s),s.posters) == "ABCDEFGHIJK"
+    s.collection = .Favorites
+    assert !has_poster_row(visible_rows(s),"abcdefghijk")
+    assert next_poster(visible_rows(s),s.posters).is_empty()
+}

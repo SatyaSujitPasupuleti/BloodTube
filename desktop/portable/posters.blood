@@ -1,0 +1,78 @@
+namespace tubedesktop
+
+struct Poster { id: str, image: ui.ImageId }
+struct Pixels { id: str, bytes: Vec<u8> }
+
+fn fetch_poster(helper: str, id: str) -> Vec<u8> needs { std.sys.Process } {
+    if !tubecore.video_id(id) || helper.is_empty() { return [] }
+    let linux = helper.ends_with(".py")
+    let cmd = std.sys.command(if linux { "/usr/bin/python3" } else { helper.clone() })
+    std.sys.arg(mut cmd,if linux { helper.clone() } else { "--poster" })
+    std.sys.arg(mut cmd,id.clone())
+    std.sys.timeout(mut cmd,6_000_000_000)
+    let out = (try std.sys.Process.run(cmd)).ok() ?? return []
+    if out.stdout.len() != 307200 { return [] }
+    std.enc.base64_decode_vec_with(std.bytes.of_str(out.stdout),.Standard,.Strict) ?? []
+}
+
+fn poster_worker(helper: str, jobs: std.sync.Channel<str>, replies: std.sync.Channel<Pixels>) needs { std.sys.Process } {
+    loop {
+        let id = (try jobs.recv()).ok() ?? return
+        let bytes = fetch_poster(helper,id)
+        let _ = replies.try_send(Pixels { id, bytes })
+    }
+}
+
+fn poster_image(posters: [Poster], id: str) -> ui.ImageId {
+    for poster in posters { if poster.id == id { return poster.image } }
+    ui.ImageId.none()
+}
+
+fn next_poster(rows: view Vec<Video>, posters: [Poster]) -> str {
+    for row in rows {
+        if !tubecore.video_id(row.id) { continue }
+        let ready = false
+        for p in posters { if p.id == row.id { ready = true; break } }
+        if !ready { return row.id.clone() }
+    }
+    ""
+}
+
+fn update_posters(mut s: State, mut runner: ui.app.Runner<ui.app.Main,Msg>, jobs: std.sync.Channel<str>, replies: std.sync.Channel<Pixels>) needs { ui.WindowHost } {
+    if std.Result.ok(replies.try_recv()) is .Some(reply) {
+        s.loading_poster = false
+        let rows = visible_rows(s)
+        if has_poster_row(rows,reply.id) {
+            let image = ui.ImageId.none()
+            if reply.bytes.len() == 230400 {
+                let _ = runner.with_window(ui.app.MAIN,{ mut w =>
+                    image = w.upload_image(reply.bytes,320,180)
+                })
+            }
+            s.posters.push(Poster { id: reply.id, image })
+            runner.invalidate(ui.app.MAIN)
+        }
+    }
+    if s.loading_poster { return }
+    let rows = visible_rows(s)
+    let keep: Vec<Poster> = []
+    for p in s.posters {
+        if has_poster_row(rows,p.id) { keep.push(p.clone()) }
+        else if !p.image.is_none() {
+            let _ = runner.with_window(ui.app.MAIN,{ mut w => w.release_image(p.image) })
+        }
+    }
+    s.posters = move keep
+    if s.collection is .Channels || details_open(s.details) || s.home.editor is .Some(_) { return }
+    let id = next_poster(visible_rows(s),s.posters)
+    if !id.is_empty() {
+        s.loading_poster = true
+        runner.invalidate(ui.app.MAIN)
+        let _ = jobs.try_send(move id)
+    }
+}
+
+fn has_poster_row(rows: view Vec<Video>, id: str) -> bool {
+    for row in rows { if row.id == id { return true } }
+    false
+}

@@ -219,6 +219,7 @@ class Launcher : Form {
         info.UseShellExecute = false;
         info.CreateNoWindow = true;
         info.WorkingDirectory = root;
+        info.EnvironmentVariables["BT_POSTER_HELPER"] = Application.ExecutablePath;
         info.EnvironmentVariables["PATH"] = dir + ";" + Environment.GetEnvironmentVariable("PATH");
         if (software) info.EnvironmentVariables["BLOOD_UI_FORCE_WARP"] = "1";
         opened = false;
@@ -250,8 +251,47 @@ class Launcher : Form {
         return detail + "\n\nClient exit code: 0x" + code.ToString("X8");
     }
 
+    // The client invokes this mode off the UI thread with redirected stdout.
+    static int Poster(string id) {
+        if (!System.Text.RegularExpressions.Regex.IsMatch(id, @"\A[A-Za-z0-9_-]{11}\z")) return 1;
+        try {
+            ServicePointManager.SecurityProtocol = SecurityProtocolType.Tls12;
+            var req = (HttpWebRequest)WebRequest.Create("https://i.ytimg.com/vi/" + id + "/mqdefault.jpg");
+            req.Timeout = req.ReadWriteTimeout = 5000;
+            req.AllowAutoRedirect = false;
+            using (var response = req.GetResponse())
+            using (var input = response.GetResponseStream())
+            using (var data = new MemoryStream()) {
+                byte[] chunk = new byte[8192];
+                int n;
+                while ((n = input.Read(chunk, 0, chunk.Length)) > 0) {
+                    if (data.Length + n > 524288) return 1;
+                    data.Write(chunk, 0, n);
+                }
+                data.Position = 0;
+                using (var bmp = new Bitmap(data)) {
+                    if (bmp.Width != 320 || bmp.Height != 180) return 1;
+                    var bits = bmp.LockBits(new Rectangle(0,0,320,180), System.Drawing.Imaging.ImageLockMode.ReadOnly,
+                        System.Drawing.Imaging.PixelFormat.Format32bppArgb);
+                    byte[] pixels = new byte[320*180*4];
+                    try {
+                        for (int y = 0; y < 180; y++)
+                            System.Runtime.InteropServices.Marshal.Copy(IntPtr.Add(bits.Scan0, y*bits.Stride), pixels, y*1280, 1280);
+                    } finally { bmp.UnlockBits(bits); }
+                    for (int i = 0; i < pixels.Length; i += 4) {
+                        byte b = pixels[i]; pixels[i] = pixels[i+2]; pixels[i+2] = b;
+                    }
+                    byte[] output = System.Text.Encoding.ASCII.GetBytes(Convert.ToBase64String(pixels));
+                    using (var stream = Console.OpenStandardOutput()) stream.Write(output, 0, output.Length);
+                    return 0;
+                }
+            }
+        } catch (Exception) { return 1; }
+    }
+
     [STAThread]
-    static int Main() {
+    static int Main(string[] args) {
+        if (args.Length == 2 && args[0] == "--poster") return Poster(args[1]);
         try {
             string root = AppDomain.CurrentDomain.BaseDirectory;
             if (!File.Exists(Path.Combine(root, "BloodTubeClient.exe"))) {

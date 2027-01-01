@@ -147,26 +147,42 @@ fn draw_video(s: State, video: Video, i: u64, mut v: ui.View<Msg>) {
     let play = v.style(key_material(false,false))
     let title = v.style(heading_style(14.0))
     let link = v.style(ui.Style { color: .Some(ui.Color.from_rgb(0x1662aa,1.0)) })
-    v.col("video$i",ui.Box { gap: 4.0, style: row }) { mut v =>
+    v.row("video$i",ui.Box { gap: 12.0, style: row }) { mut v =>
         if !(s.collection is .Channels) {
-            v.row("video-actions",ui.Box { gap: 8.0 }) { mut v =>
-                v.button_styled("play","Play",play,.Play(i))
-                if s.collection is .Favorites { v.button("remove","Remove",.Save(i)) }
-                else if contains_video(s.saved,video.id) { v.text("saved","✓ Saved",ui.StyleId.none()) }
-                else { v.button("save","Save",.Save(i)) }
-                v.text_box("title",video.title,.Fill,.Hug,title)
+            let image = poster_image(s.posters,video.id)
+            if image.is_none() {
+                v.button_box("preview","▶",.Fixed(160.0),.Fixed(90.0),play,.Play(i))
+            } else {
+                v.image("preview",ui.Size { w: 160.0, h: 90.0 },image)
+                v.on_click(.Play(i))
+                v.describe_click_label("Play ${video.title}")
             }
         }
-        v.row("creator",ui.Box { gap: 8.0 }) { mut v =>
-            if tubecore.channel_id(std.bytes.of_str(video.creator)) {
-                let followed = false
-                for row in s.subscriptions {
-                    if video.creator == row.creator { followed = true; break }
-                }
-                v.button_styled("channel",if video.author.is_empty() { "View channel" } else { video.author.clone() },link,.Author(i))
-                v.button("follow",if followed { "Unsubscribe" } else { "Subscribe" },.Follow(i))
-            } else { v.text("author",video.author,ui.StyleId.none()) }
-            v.text("stats","${video.runtime}   ${video.stats}",ui.StyleId.none())
+        v.col("metadata",ui.Box { w: .Fill, gap: 6.0 }) { mut v =>
+            draw_metadata(s,video,i,title,link,mut v)
         }
+    }
+}
+
+priv fn draw_metadata(s: State, video: Video, i: u64, title: ui.StyleId, link: ui.StyleId, mut v: ui.View<Msg>) {
+    if !(s.collection is .Channels) {
+        v.row("video-actions",ui.Box { gap: 8.0 }) { mut v =>
+            if s.collection is .Favorites { v.button("remove","Remove",.Save(i)) }
+            else if contains_video(s.saved,video.id) { v.text("saved","✓ Saved",ui.StyleId.none()) }
+            else { v.button("save","Save",.Save(i)) }
+            v.text_box("title",video.title,.Fill,.Hug,title)
+            v.on_click(.Play(i))
+        }
+    }
+    v.row("creator",ui.Box { gap: 8.0 }) { mut v =>
+        if tubecore.channel_id(std.bytes.of_str(video.creator)) {
+            let followed = false
+            for row in s.subscriptions {
+                if video.creator == row.creator { followed = true; break }
+            }
+            v.button_styled("channel",if video.author.is_empty() { "View channel" } else { video.author.clone() },link,.Author(i))
+            v.button("follow",if followed { "Unsubscribe" } else { "Subscribe" },.Follow(i))
+        } else { v.text("author",video.author,ui.StyleId.none()) }
+        v.text("stats","${video.runtime}   ${video.stats}",ui.StyleId.none())
     }
 }

@@ -3,6 +3,8 @@ namespace tubedesktop
 @derive(std.Json)
 struct Video { id: str, title: str, author: str, creator: str = "", runtime: str = "", stats: str = "" }
 struct State {
+    posters: Vec<Poster> = []
+    loading_poster: bool = false
     details: Details = Details {}
     tv: Receiver = Receiver {}
     home: Home = Home {}
@@ -311,7 +313,8 @@ priv fn on(mut s: State, move msg: Msg) {
 
 priv fn window(queries: std.sync.Channel<str>, results: std.sync.Channel<Reply>, jobs: std.sync.Channel<tubecore.ShelfFetch>, replies: std.sync.Channel<ShelfReply>,
                stations: std.sync.Channel<tubecore.ShelfFetch>, decks: std.sync.Channel<ShelfReply>,
-               info: std.sync.Channel<InfoJob>, documents: std.sync.Channel<InfoReply>) needs { ui.WindowHost, Player, std.sys.Fs, std.sys.Env, std.sys.Clock } {
+               info: std.sync.Channel<InfoJob>, documents: std.sync.Channel<InfoReply>,
+               posters: std.sync.Channel<str>, pixels: std.sync.Channel<Pixels>) needs { ui.WindowHost, Player, std.sys.Fs, std.sys.Env, std.sys.Clock } {
     let flight: Option<tubecore.ShelfFetch> = .None
     // Browsing and onboarding must not depend on a usable audio/video device.
     let playback: Option<Handle> = .None
@@ -338,9 +341,10 @@ priv fn window(queries: std.sync.Channel<str>, results: std.sync.Channel<Reply>,
                     min: .Some(ui.app.Size.new(800.0,560.0))
                 }
             })
-            if state.details.opening || state.details.session.discussion.loading || state.busy || state.tv.state.pendingRequest >= 0 || !state.playing.is_empty() { shell.every("poll", std.time.millis(150), .Poll) }
+            if state.loading_poster || state.details.opening || state.details.session.discussion.loading || state.busy || state.tv.state.pendingRequest >= 0 || !state.playing.is_empty() { shell.every("poll", std.time.millis(150), .Poll) }
         }, { _, state, mut view => draw(state, mut view) },
            { mut state, move msg, mut _cmds => on(mut state, move msg) }) { break }
+        update_posters(mut s,mut runner,posters,pixels)
         if s.tune_requested {
             s.tune_requested = false
             tune(mut s, std.sys.Clock.now())
